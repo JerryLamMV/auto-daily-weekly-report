@@ -1,0 +1,24 @@
+{
+  "name": "auto-daily-weekly",
+  "productName": "AutoDailyWeekly",
+  "version": "0.1.0",
+  "description": "每天收工时，把计划和实际进展核对清楚，并给每件未完成的事安排下一步。",
+  "private": true,
+  "type": "module",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node --test",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "dependencies": {
+    "active-win": "^9.0.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  },
+  "allowScripts": {
+    "active-win@9.0.0": true
+  }
+}

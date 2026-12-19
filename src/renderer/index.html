@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>AutoDailyWeekly · 今日进展</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="../../assets/icon.png" alt="" class="brand-logo" />
+      <div>
+        <h1>今日进展</h1>
+        <p id="date-label" class="muted"></p>
+      </div>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button type="button" class="tab active" data-tab="today">今天</button>
+      <button type="button" class="tab" data-tab="timeline">时间线</button>
+      <button type="button" class="tab" data-tab="report">日报</button>
+      <button type="button" class="tab" data-tab="settings">设置</button>
+    </nav>
+    <div class="top-actions">
+      <span id="tracker-pill" class="pill pill-ok">记录中</span>
+      <button type="button" id="btn-pause" class="btn ghost">暂停记录</button>
+      <button type="button" id="btn-capture" class="btn ghost">＋ 快速补记</button>
+      <button type="button" id="btn-review" class="btn primary">收工核对</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 今天 -->
+    <section id="view-today" class="view">
+      <div class="today-head">
+        <div>
+          <div id="today-summary" class="summary">加载中…</div>
+          <div id="today-meta" class="muted"></div>
+        </div>
+      </div>
+      <div class="card add-card">
+        <input id="add-task-input" type="text" maxlength="200" autocomplete="off"
+          placeholder="添加今天计划做的事，按 Enter 保存（例如：核对客户名单）" />
+        <button type="button" id="add-task-btn" class="btn primary">添加</button>
+      </div>
+      <div id="today-sections"></div>
+    </section>
+
+    <!-- 时间线 -->
+    <section id="view-timeline" class="view" hidden>
+      <div class="view-head">
+        <div>
+          <h2>时间线</h2>
+          <p class="muted small">后台记录前台应用与窗口标题，空闲时间不计入；网址捕获留待后续版本，浏览器以页面标题作为线索。</p>
+        </div>
+        <div class="row">
+          <input type="date" id="timeline-date" />
+          <span id="timeline-total" class="muted"></span>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card" id="timeline-apps"></div>
+        <div class="card" id="timeline-captures"></div>
+      </div>
+      <div class="card" id="timeline-blocks"></div>
+    </section>
+
+    <!-- 日报 -->
+    <section id="view-report" class="view" hidden>
+      <div class="view-head">
+        <div>
+          <h2>日报</h2>
+          <p class="muted small">未核对时是草稿；点击“收工核对”确认后，日报按你的确认结果生成。</p>
+        </div>
+        <div class="row">
+          <input type="date" id="report-date" />
+          <span id="report-status" class="pill"></span>
+          <button type="button" id="btn-copy-report" class="btn ghost">复制 Markdown</button>
+          <button type="button" id="btn-export-report" class="btn ghost">导出 .md</button>
+          <button type="button" id="btn-regen-report" class="btn ghost">刷新</button>
+        </div>
+      </div>
+      <div class="card">
+        <pre id="report-md" class="report-md"></pre>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="view-settings" class="view" hidden>
+      <div class="view-head">
+        <div>
+          <h2>设置</h2>
+          <p class="muted small">数据只保存在本机；状态建议与日报草稿 v0.1 使用本地规则生成，不联网、不上传。</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>记录</h3>
+          <label class="field">
+            <span>空闲判定阈值（分钟）</span>
+            <input type="number" id="set-idle" min="1" max="120" step="1" />
+          </label>
+          <label class="field">
+            <span>活动记录保留天数</span>
+            <input type="number" id="set-retention" min="1" max="365" step="1" />
+          </label>
+          <label class="field">
+            <span>快速补记快捷键（Electron Accelerator）</span>
+            <input type="text" id="set-shortcut" maxlength="100" placeholder="CommandOrControl+Shift+J" />
+          </label>
+          <label class="check">
+            <input type="checkbox" id="set-open-at-login" />
+            <span>开机自启（仅安装版生效）</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="set-paused" />
+            <span>暂停记录（也可在顶部或托盘里切换）</span>
+          </label>
+          <p id="set-shortcut-hint" class="muted small"></p>
+        </div>
+        <div class="card">
+          <h3>排除项</h3>
+          <label class="field">
+            <span>排除的应用（每行一个：进程名或完整路径）</span>
+            <textarea id="set-excluded-apps" rows="5" placeholder="AutoDailyWeekly&#10;私聊工具"></textarea>
+          </label>
+          <label class="field">
+            <span>排除的窗口标题关键词（每行一个，如私人邮箱、网银）</span>
+            <textarea id="set-excluded-keywords" rows="4" placeholder="私人邮箱"></textarea>
+          </label>
+          <p class="muted small">标题包含关键词或应用命中时，该时段不记录；浏览器页面标题也能这样排除。</p>
+        </div>
+      </div>
+      <div class="card settings-actions">
+        <div class="row">
+          <button type="button" id="btn-save-settings" class="btn primary">保存设置</button>
+          <button type="button" id="btn-open-data" class="btn ghost">打开数据目录</button>
+        </div>
+        <p id="settings-info" class="muted small"></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- 收工核对 -->
+  <div id="review-overlay" class="overlay" hidden>
+    <div class="overlay-panel">
+      <div class="overlay-head">
+        <div>
+          <h2 id="review-title">收工核对</h2>
+          <p class="muted small">系统只给出待确认的建议和线索；状态与后续安排由你确认后才写入。</p>
+        </div>
+        <button type="button" id="btn-review-close" class="btn ghost">关闭</button>
+      </div>
+      <div id="review-body" class="overlay-body"></div>
+      <div class="overlay-foot">
+        <span id="review-hint" class="muted small"></span>
+        <div class="row">
+          <button type="button" id="btn-adopt-all" class="btn ghost">全部采纳建议</button>
+          <button type="button" id="btn-review-confirm" class="btn primary">确认核对结果并生成日报</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="util.js"></script>
+  <script src="views.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

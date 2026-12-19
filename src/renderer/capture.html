@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'" />
+  <title>快速补记</title>
+  <link rel="stylesheet" href="capture.css" />
+</head>
+<body>
+  <div class="cap-head">
+    <div class="cap-title">快速补记</div>
+    <div class="cap-hint">Ctrl + Enter 保存 · Esc 关闭</div>
+  </div>
+  <div class="cap-body">
+    <textarea id="cap-text" rows="4" maxlength="2000" placeholder="写下刚完成了什么，或正在推进的进展…"></textarea>
+    <div class="cap-kinds" id="cap-kinds">
+      <button type="button" data-kind="note" class="active">进展记录</button>
+      <button type="button" data-kind="done">完成结果</button>
+    </div>
+    <div class="cap-row">
+      <label class="cap-label" for="cap-task">关联任务</label>
+      <select id="cap-task"><option value="">不关联具体任务</option></select>
+    </div>
+    <div class="cap-foot">
+      <span id="cap-tip" class="cap-tip"></span>
+      <button type="button" id="cap-save" class="cap-save">保存补记</button>
+    </div>
+  </div>
+  <script src="capture.js"></script>
+</body>
+</html>
