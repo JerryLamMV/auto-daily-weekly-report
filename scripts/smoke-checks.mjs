@@ -247,12 +247,23 @@ export async function runSmoke({ mainWindow, state, dataDir, getModelRequests })
       if (oldGitConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
       else process.env.GIT_CONFIG_GLOBAL = oldGitConfig;
     }
-    const seeded = ((await invoke('adw:bootstrap', {})).settings.reportRepos || []).map((repo) => ({ id: repo.id, name: repo.name, path: repo.path }));
-    const firstSave = await invoke('adw:settings:update', { patch: {
+    const initialSettings = (await invoke('adw:bootstrap', {})).settings;
+    const seeded = initialSettings.reportRepos || [];
+    if (await read("Object.hasOwn(window.ADW.collectSettings(), 'paused')")) smokeErrors.push('未修改暂停选项时也提交了暂停状态');
+    // Git 正在校验新仓库时，从托盘暂停的同一处理入口切换状态。
+    const patch = {
+      paused: initialSettings.paused,
       reportRepos: [...seeded, { name: '冒烟仓库', path: path.join(smokeRepo, 'sub') }],
       reportAuthors: ['smoke@example.com'],
       ai: { mode: 'rules', baseUrl: 'https://example.invalid/v1', model: 'smoke-model', apiKey: fakeKey, timeoutMs: 60000 },
-    } });
+    };
+    const [firstSave] = await read(`Promise.all([
+      window.adw.invoke('adw:settings:update', { patch: ${JSON.stringify(patch)} }),
+      window.adw.invoke('adw:tracker:set-paused', { paused: ${!initialSettings.paused} }),
+    ])`);
+    publicResults.push(firstSave);
+    if (firstSave?.settings?.paused !== !initialSettings.paused) smokeErrors.push('在途设置保存覆盖了最新的暂停状态');
+    await invoke('adw:tracker:set-paused', { paused: initialSettings.paused });
     if (!firstSave || !firstSave.ok) {
       smokeErrors.push(`报告设置保存失败：${JSON.stringify(firstSave)}`);
     } else {
@@ -420,6 +431,23 @@ export async function runSmoke({ mainWindow, state, dataDir, getModelRequests })
     })`);
     if (!dirty.exportDisabled || !dirty.reviewDisabled) smokeErrors.push('未保存修改允许输出');
     if (!dirty.badgeShown || !dirty.saveEnabled) smokeErrors.push(`未保存状态不对：${JSON.stringify(dirty)}`);
+    const periodNavigation = await read(`(() => {
+      const confirm = window.confirm;
+      let prompts = 0;
+      window.confirm = () => { prompts += 1; return false; };
+      try {
+        const before = document.querySelector('#report-date').value;
+        document.querySelector('#btn-report-current').click();
+        const samePeriodPrompts = prompts;
+        document.querySelector('#btn-report-prev').click();
+        return { samePeriodPrompts, prompts, sameDate: document.querySelector('#report-date').value === before };
+      } finally {
+        window.confirm = confirm;
+      }
+    })()`);
+    if (!isDeepStrictEqual(periodNavigation, { samePeriodPrompts: 0, prompts: 1, sameDate: true })) {
+      smokeErrors.push(`未保存草稿的周期切换确认不符：${JSON.stringify(periodNavigation)}`);
+    }
     // 双向来源：删掉条目后右栏显示「未被引用」；点右栏的引用入口能定位回条目并展开来源
     const unreferencedVisible = dirty.unreferenced === 1 && await read("document.querySelector('#report-sources .source-commit.is-unreferenced')?.textContent.includes('未被引用') === true");
     const reverseLookup = await read(`(() => {

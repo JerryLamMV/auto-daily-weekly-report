@@ -634,7 +634,6 @@
     const patch = {
       quickCaptureShortcut: ADW.$('#set-shortcut').value.trim(),
       openAtLogin: ADW.$('#set-open-at-login').checked,
-      paused: ADW.$('#set-paused').checked,
       excludedApps: lines('#set-excluded-apps'),
       excludedTitleKeywords: lines('#set-excluded-keywords'),
       reportRepos: repos.map((repo) => ({ id: repo.id, name: repo.name, path: repo.path })),

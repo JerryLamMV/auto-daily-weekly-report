@@ -68,15 +68,23 @@ export function createReportService({ getState, collect, fetchImpl, writeDraft, 
     changes: [],
   });
 
-  // 写入前再核对：这份草稿是否还是开始生成时的那一版。期间被保存过就放弃迟到的结果，交回当前版本。
-  function commit(key, draft, baseRevision) {
+  // 审核只改变 reviewedAt，因此写入前同时核对正文版本和审核状态。
+  function commit(key, draft, base) {
     const current = stored(key);
-    if ((current?.revision ?? null) !== baseRevision) {
+    if (current?.revision !== base?.revision || current?.reviewedAt !== base?.reviewedAt) {
       progress({ key, message: '草稿在生成期间被修改，已保留当前版本' });
       return { draft: current, created: false, conflict: true, changes: [] };
     }
     writeDraft(draft);
     return { draft, created: true, changes: [] };
+  }
+
+  function keepDraftOnCollectionFailure(key, statuses) {
+    if (!statuses.length || !statuses.every((repo) => repo.error)) return null;
+    const draft = stored(key);
+    if (!draft) return null;
+    progress({ key, message: '所有仓库都读取失败，已保留原来的草稿，请稍后重试' });
+    return { draft, created: false, changes: [], retry: true };
   }
 
   // 生成一天的日报。collected 由周报流程传入（复用整周的采集结果），直接打开时自己采集。
@@ -91,10 +99,12 @@ export function createReportService({ getState, collect, fetchImpl, writeDraft, 
     if (!force && existing) return { draft: existing, created: false, changes: [] };
     const date = period.periodStart;
     const result = collected || await collect(repos, settings.reportAuthors || [], { start: date, end: date });
+    const kept = keepDraftOnCollectionFailure(key, result.repos || []);
+    if (kept) return kept;
     const commits = result.byDate[date] || [];
     progress({ key, message: '正在总结当天的提交…' });
     const summary = await summarize('daily', { date, repos, commits }, settings.ai, fetchImpl);
-    return commit(key, makeSnapshot(period, { repos: result.repos, commits }, summary, clock()), existing?.revision ?? null);
+    return commit(key, makeSnapshot(period, { repos: result.repos, commits }, summary, clock()), existing);
   }
 
   async function runWeekly(period, force) {
@@ -109,11 +119,8 @@ export function createReportService({ getState, collect, fetchImpl, writeDraft, 
     // 一次采到 min(今天, 周日)，按天复用分桶结果
     const end = period.periodEnd < today ? period.periodEnd : today;
     const collected = await collect(repos, settings.reportAuthors || [], { start: period.periodStart, end });
-    const statuses = collected.repos || [];
-    if (repos.length && statuses.length && statuses.every((repo) => repo.error) && existing) {
-      progress({ key, message: '所有仓库都读取失败，已保留原来的周报，请稍后重试' });
-      return { draft: existing, created: false, changes: [], retry: true };
-    }
+    const kept = keepDraftOnCollectionFailure(key, collected.repos || []);
+    if (kept) return kept;
 
     // 项目按保存的仓库 ID 关联：配置里的在前，已从配置移除的历史项目保留快照里的名称
     const names = new Map(repos.map((repo) => [repo.id, repo.name]));
@@ -144,7 +151,7 @@ export function createReportService({ getState, collect, fetchImpl, writeDraft, 
     const repoList = [...names].map(([id, name]) => ({ id, name }));
     const days = datesBetween(period.periodStart, period.periodEnd).map((date) => snaps.get(date));
     const summary = await summarize('weekly', { range: { start: period.periodStart, end: period.periodEnd }, repos: repoList, days }, settings.ai, fetchImpl);
-    const result = commit(key, makeSnapshot(period, { repos: repoList, days }, summary, clock()), existing?.revision ?? null);
+    const result = commit(key, makeSnapshot(period, { repos: repoList, days }, summary, clock()), existing);
     if (result.conflict) return result;
     // 返回前复用本次采集算一次差异：周报用到的已有日报可能已落后于本地提交
     return { ...result, changes: detectChanges(result.draft, collected, getState().reportDrafts, today, repos) };
@@ -173,7 +180,8 @@ export function createReportService({ getState, collect, fetchImpl, writeDraft, 
       const settings = getState().settings || {};
       const repos = settings.reportRepos || [];
       const today = toDateStr(new Date(clock()));
-      if (!repos.length || period.periodStart > today) return [];
+      if (period.periodStart > today) return [];
+      if (!repos.length) return detectChanges(draft, null, getState().reportDrafts, today, repos);
       const end = period.periodEnd;
       const collected = await collect(repos, settings.reportAuthors || [], { start: period.periodStart, end: end < today ? end : today });
       return detectChanges(draft, collected, getState().reportDrafts, today, repos);

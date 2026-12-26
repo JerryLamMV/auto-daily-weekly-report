@@ -12,6 +12,7 @@
     boot: null,
     paused: false,
     settingsDirty: false,
+    settingsPauseEdited: false,
     repos: [],
     clearAiKey: false,
     review: null,
@@ -74,12 +75,13 @@
     pill.textContent = S.paused ? '已暂停' : '记录中';
     pill.className = `pill ${S.paused ? 'pill-paused' : 'pill-ok'}`;
     $('#btn-pause').textContent = S.paused ? '恢复记录' : '暂停记录';
+    if (!S.settingsPauseEdited) $('#set-paused').checked = S.paused;
   }
 
   function setTab(tab) {
     S.tab = tab;
     if (S.boot) renderAll();
-    return tab === 'report' ? loadReportDraft() : Promise.resolve();
+    return tab === 'report' && !(currentReport() && S.reportDirty) ? loadReportDraft() : Promise.resolve();
   }
 
   function renderAll() {
@@ -270,7 +272,7 @@
     S.reportChanges = Array.isArray(res.changes) ? res.changes : [];
     S.reportNotes = [
       ...(res.conflict ? [{ tone: 'warn', text: '草稿在生成期间被修改，已保留当前版本。' }] : []),
-      ...(res.retry ? [{ tone: 'warn', text: '所有仓库都读取失败，已保留原来的周报，请稍后重试。' }] : []),
+      ...(res.retry ? [{ tone: 'warn', text: '所有仓库都读取失败，已保留原来的草稿，请稍后重试。' }] : []),
     ];
     if (!keepEdits) S.reportItems = cloneItems(draft.items);
     S.reportDirty = reportDirtyNow();
@@ -308,17 +310,24 @@
   }
 
   function confirmDiscardReportChanges() {
-    if (!S.reportDirty) return true;
+    if (!currentReport() || !S.reportDirty) return true;
     return window.confirm('当前草稿有未保存的修改，切换后将丢失。确定继续吗？');
   }
 
-  async function changeReportSelection(type, date) {
+  async function changeReportSelection(type = S.reportType, date = S.reportDate) {
+    const nextStart = type === 'weekly' ? ADW.startOfWeekStr(date) : date;
+    if (type === S.reportType && nextStart === expectedReportStart()) {
+      $('#report-date').value = nextStart;
+      if (currentReport() && S.reportDirty) return;
+      if (!S.reportLoading) await loadReportDraft();
+      return;
+    }
     if (!confirmDiscardReportChanges()) {
       $('#report-date').value = S.reportDate;
       return;
     }
-    if (type) S.reportType = type;
-    if (date) S.reportDate = date;
+    S.reportType = type;
+    S.reportDate = nextStart;
     await loadReportDraft();
   }
 
@@ -342,7 +351,7 @@
     if (!res || !res.ok) {
       let message = res?.error || '保存草稿失败';
       if (res?.code === 'stale-revision') {
-        message = '草稿已在别处更新，没有保存：你的修改还留在编辑框里，请先记下需要的内容，再重新打开这一期载入最新版本';
+        message = '草稿已在别处更新，没有保存。请先记下编辑框里的修改，再切换到其他周期并返回，载入最新版本';
       }
       const row = reportRow(submitted[res?.itemIndex]);
       if (row) {
@@ -407,12 +416,10 @@
   });
 
   $('#btn-report-prev').addEventListener('click', () => {
-    const base = (S.reportDraft && S.reportDraft.periodStart) || S.reportDate;
-    changeReportSelection(S.reportType, ADW.addDaysStr(base, S.reportType === 'weekly' ? -7 : -1));
+    changeReportSelection(S.reportType, ADW.addDaysStr(expectedReportStart(), S.reportType === 'weekly' ? -7 : -1));
   });
   $('#btn-report-next').addEventListener('click', () => {
-    const base = (S.reportDraft && S.reportDraft.periodStart) || S.reportDate;
-    changeReportSelection(S.reportType, ADW.addDaysStr(base, S.reportType === 'weekly' ? 7 : 1));
+    changeReportSelection(S.reportType, ADW.addDaysStr(expectedReportStart(), S.reportType === 'weekly' ? 7 : 1));
   });
   $('#btn-report-current').addEventListener('click', () => changeReportSelection(S.reportType, S.today));
 
@@ -528,15 +535,16 @@
       return;
     }
     applyLoadedReport(res);
-    toast('已重新生成草稿，请逐条核对后标记为已审核');
+    if (!res.conflict && !res.retry) toast('已重新生成草稿，请逐条核对后标记为已审核');
   });
 
   // ---------- 设置 ----------
 
   const savedAi = () => (S.boot && S.boot.settings && S.boot.settings.ai) || {};
 
-  $('#view-settings').addEventListener('input', () => {
+  $('#view-settings').addEventListener('input', (event) => {
     S.settingsDirty = true;
+    if (event.target.id === 'set-paused') S.settingsPauseEdited = true;
   });
 
   $('#btn-add-repo').addEventListener('click', async () => {
@@ -609,12 +617,14 @@
 
   $('#btn-save-settings').addEventListener('click', async () => {
     const patch = ADW.collectSettings({ repos: S.repos, clearKey: S.clearAiKey });
+    if (S.settingsPauseEdited) patch.paused = $('#set-paused').checked;
     const res = await api.invoke('adw:settings:update', { patch });
     if (!res || !res.ok) {
       toast((res && res.error) || '保存失败', 'error');
       return;
     }
     S.settingsDirty = false;
+    S.settingsPauseEdited = false;
     S.clearAiKey = false;
     toast('设置已保存');
     await refresh();
@@ -835,7 +845,7 @@
   });
   // 生成进度：以草稿键匹配当前周期，别的周期的进度不更新页面
   api.on('adw:report-progress', (payload) => {
-    if (!payload || typeof payload.message !== 'string' || !progressForCurrentReport(payload.key)) return;
+    if (!S.reportLoading || !payload || typeof payload.message !== 'string' || !progressForCurrentReport(payload.key)) return;
     S.reportProgress = payload.message;
     $('#report-progress').hidden = false;
     $('#report-progress').textContent = payload.message;

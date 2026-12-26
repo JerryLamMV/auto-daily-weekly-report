@@ -165,32 +165,29 @@ function settingsFailure(err) {
 
 // 保存是异步的（可能要调用 git），排队执行，避免两次保存互相覆盖
 let settingsQueue = Promise.resolve();
+let trackerPauseVersion = 0;
 function applySettings(patch) {
-  const run = () => applySettingsNow(patch);
+  const pauseVersion = trackerPauseVersion;
+  const run = () => applySettingsNow(patch, pauseVersion);
   const result = settingsQueue.then(run, run);
   settingsQueue = result.catch(() => {});
   return result;
 }
 
-async function applySettingsNow(patch) {
+async function applySettingsNow(patch, pauseVersion) {
   const clean = sanitizeSettingsPatch(patch);
-  const base = state.settings;
-  const before = {
-    paused: base.paused,
-    pollIntervalMs: base.pollIntervalMs,
-    shortcut: base.quickCaptureShortcut,
-    openAtLogin: base.openAtLogin,
-  };
-  let next;
+  let before;
   try {
     const report = await prepareReportPatch(patch);
-    if (Object.keys(clean).length === 0 && Object.keys(report).length === 0) return { ok: true, settings: publicSettings(base) };
+    before = state.settings;
+    // 保存设置期间发生的托盘或首页操作优先于保存开始时的暂停选项。
+    if (pauseVersion !== trackerPauseVersion) delete clean.paused;
+    if (Object.keys(clean).length === 0 && Object.keys(report).length === 0) return { ok: true, settings: publicSettings(before) };
     // 全部校验通过才整体替换，任何一处失败都不写入一部分字段
-    next = mergeReportSettings({ ...base, ...clean }, report);
+    state.settings = mergeReportSettings({ ...before, ...clean }, report);
   } catch (err) {
     return settingsFailure(err);
   }
-  state.settings = next;
 
   if (state.settings.paused !== before.paused) {
     if (state.settings.paused) flushTracker();
@@ -198,7 +195,7 @@ async function applySettingsNow(patch) {
     notifyTracker();
   }
   if (!SMOKE && state.settings.pollIntervalMs !== before.pollIntervalMs) startPolling();
-  if (state.settings.quickCaptureShortcut !== before.shortcut) registerShortcut();
+  if (state.settings.quickCaptureShortcut !== before.quickCaptureShortcut) registerShortcut();
   if (state.settings.openAtLogin !== before.openAtLogin) applyLoginItem();
 
   return { ok: true, settings: publicSettings(state.settings) };
@@ -206,6 +203,7 @@ async function applySettingsNow(patch) {
 
 function setPaused(paused) {
   if (Boolean(state.settings.paused) === paused) return { ok: true, paused };
+  trackerPauseVersion += 1;
   state.settings.paused = paused;
   if (paused) flushTracker();
   persistNow();
