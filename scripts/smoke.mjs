@@ -1,8 +1,7 @@
 // 冒烟测试：用一份临时演示数据启动 Electron（隐藏窗口），逐页截图并检查渲染错误。
 // 数据目录里带着两个临时 git 仓库，报告页按真实提交生成草稿（规则模式，不联网）。
-// 运行：npm run smoke   截图落在系统临时目录 adw-smoke-shots/
+// 运行：npm run smoke   截图默认随本次运行目录一起清理
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -78,8 +77,12 @@ function seed({ repoA, repoB }) {
   return state;
 }
 
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adw-smoke-data-'));
-const shotDir = path.join(os.tmpdir(), 'adw-smoke-shots');
+const smokeRoot = process.env.ADW_SMOKE_TEMP_DIR || path.join(ROOT, '.scratch');
+fs.mkdirSync(smokeRoot, { recursive: true });
+const dataDir = fs.mkdtempSync(path.join(smokeRoot, 'adw-smoke-data-'));
+let result;
+try {
+const shotDir = path.join(dataDir, 'adw-smoke-shots');
 fs.rmSync(shotDir, { recursive: true, force: true });
 fs.mkdirSync(shotDir, { recursive: true });
 
@@ -167,15 +170,22 @@ store.state = seed({ repoA: repoA.path, repoB: repoB.path });
 store.save();
 
 const electronBin = path.join(ROOT, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron');
-const result = spawnSync(electronBin, [ROOT, '--smoke-test'], {
+result = spawnSync(electronBin, ['--no-sandbox', `--user-data-dir=${path.join(dataDir, 'userData')}`, ROOT, '--smoke-test'], {
   cwd: ROOT,
-  stdio: 'inherit',
+  stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, ADW_DATA_DIR: dataDir, ADW_SMOKE_DIR: shotDir },
   timeout: 90000,
 });
 
+if (result.stdout) process.stdout.write(result.stdout);
+if (result.stderr) process.stderr.write(result.stderr);
 console.log('\n[smoke] exit code:', result.status, '| shots:', shotDir);
 if (result.status !== 0) {
   console.error('[smoke] FAILED');
-  process.exit(result.status || 1);
+  throw new Error(`[smoke] Electron exited with ${result.status || 1}`);
+}
+} finally {
+  if (process.env.ADW_KEEP_SMOKE_ARTIFACTS !== '1') {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 }

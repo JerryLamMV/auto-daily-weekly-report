@@ -87,6 +87,17 @@ test('只向绑定地址发送并限制重试', async (t) => {
     assert.equal(unrelated.calls.length, 1);
   });
 
+  await t.test('Kimi K3.1 Pro 官方接口的测试和总结均省略固定的温度参数', async () => {
+    const baseUrl = 'https://api.moonshot.cn/v1';
+    const model = 'kimi-k3.1-pro';
+    const { calls, fetchImpl } = stub([completion('ok'), completion('{"repos":[]}')]);
+    assert.equal((await testConnection({}, form({ baseUrl, model }), fetchImpl)).ok, true);
+    assert.equal((await requestSummary(ready({ baseUrl, model, apiKeyBaseUrl: baseUrl }), SYSTEM, PAYLOAD, fetchImpl)).ok, true);
+    assert.deepEqual(bodyOf(calls[0]), { model, max_completion_tokens: 16, messages: [{ role: 'user', content: '请只回复 ok。' }] });
+    assert.deepEqual(Object.keys(bodyOf(calls[1])).sort(), ['max_completion_tokens', 'messages', 'model', 'response_format']);
+    assert.equal(bodyOf(calls[1]).max_completion_tokens, 2000);
+  });
+
   await t.test('HTTP 错误、重定向、网络异常映射为固定原因，不转发响应原文', async () => {
     for (const status of [401, 429, 500]) {
       const { calls, fetchImpl } = stub([new Response(`SERVER-BODY-${status}`, { status })]);
@@ -192,10 +203,11 @@ test('只向绑定地址发送并限制重试', async (t) => {
     assert.deepEqual(await testConnection(ready({ apiKeyBaseUrl: '' }), form({ apiKey: undefined }), unbound.fetchImpl), { ok: false, latencyMs: 0, reason: 'no-key' });
     const rebound = stub([completion('ok')]);
     assert.deepEqual(await testConnection(ready({ apiKeyBaseUrl: 'https://a.test/v1' }), form({ baseUrl: 'https://a.test/V1', apiKey: undefined }), rebound.fetchImpl), { ok: false, latencyMs: 0, reason: 'no-key' });
-    const emptyKey = stub([completion('ok')]);
-    // 空字符串 = 没填（设置页的密码框本来就是空的），与省略相同：地址匹配就用已存的 Key
-    assert.equal((await testConnection(ready(), form({ apiKey: '' }), emptyKey.fetchImpl)).ok, true);
-    assert.equal(emptyKey.calls[0].options.headers.Authorization, 'Bearer ' + SECRET);
+    for (const key of ['', '   ', null, 0]) {
+      const emptyKey = stub([completion('ok')]);
+      assert.deepEqual(await testConnection(ready(), form({ apiKey: key }), emptyKey.fetchImpl), { ok: false, latencyMs: 0, reason: 'no-key' }, String(key));
+      assert.equal(emptyKey.calls.length, 0, String(key));
+    }
     const mismatchedCalls = [...other.calls, ...unbound.calls, ...rebound.calls];
     assert.equal(mismatchedCalls.length, 0);
     assert.equal('Authorization' in same.calls[0].options.headers, true);

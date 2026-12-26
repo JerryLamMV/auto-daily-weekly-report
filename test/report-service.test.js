@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveReportPeriod } from '../src/main/logic/report-draft.js';
 import { createReportService } from '../src/main/logic/report-service.js';
-import { makeSnapshot, requireReviewed, saveReportDraft } from '../src/main/logic/report-snapshot.js';
+import { makeSnapshot, requireReviewed, saveReportDraft, setReportDraftReviewed } from '../src/main/logic/report-snapshot.js';
 import { renderMarkdown } from '../src/main/logic/report-text.js';
 
 // ---------- 测试样本 ----------
@@ -235,6 +235,23 @@ test('周报逐日补齐并复用当日请求', async (t) => {
     assert.equal(clean.draft.reviewedAt, null);
   });
 
+  await t.test('生成期间变更审核状态：即使版本号未变也保留当前草稿', async () => {
+    const date = '2026-12-21';
+    const base = monday();
+    const fetch = deferredFetch();
+    const h = harness({ commits: { [date]: base.commits }, ai: LLM, fetch, drafts: { [base.key]: base } });
+    const pending = h.service.regenerateReportDraft('daily', date);
+    const call = await fetch.nextCall((payload) => payload.date === date);
+    const reviewed = setReportDraftReviewed(base, { revision: base.revision, reviewed: true }, NOW);
+    h.state.reportDrafts[base.key] = reviewed;
+    fetch.respond(call);
+    const result = await pending;
+    assert.equal(reviewed.revision, base.revision);
+    assert.equal(result.conflict, true);
+    assert.equal(result.draft, reviewed);
+    assert.deepEqual(h.written, []);
+  });
+
   await t.test('某一份日报落盘失败：整次报错；重试时跳过已存的日期', async () => {
     const h = harness({ drafts: { 'daily:2026-12-21': monday(), 'daily:2026-12-24': thursday() }, failWrites: ['daily:2026-12-26'] });
     await assert.rejects(h.service.getOrCreateReportDraft('weekly', '2026-12-26'), /写入失败/);
@@ -340,6 +357,16 @@ test('周报逐日补齐并复用当日请求', async (t) => {
     assert.deepEqual(empty.draft.days[0].collection.map((entry) => [entry.repoId, entry.status]), [['r1', 'error'], ['r2', 'error'], ['rBroken', 'error']]);
     assert.deepEqual(fresh.written, ['weekly:2026-12-21']); // 没有提交，不需要补日报
   });
+
+  await t.test('所有仓库都读取失败时保留已审核日报', async () => {
+    const base = { ...monday(), reviewedAt: NOW };
+    const h = harness({ statuses: ALL_FAILED, drafts: { [base.key]: base } });
+    const result = await h.service.regenerateReportDraft('daily', base.periodStart);
+    assert.equal(result.retry, true);
+    assert.equal(result.created, false);
+    assert.deepEqual(result.draft, base);
+    assert.deepEqual(h.written, []);
+  });
 });
 
 test('打开已有草稿与新生成周报都附带变化列表', async (t) => {
@@ -385,7 +412,7 @@ test('打开已有草稿与新生成周报都附带变化列表', async (t) => {
     assert.equal(requireReviewed(h.state.reportDrafts['daily:2026-12-21'], reviewed.revision).reviewedAt, NOW - 4000);
   });
 
-  await t.test('没有变化时列表为空；仓库已全部移除时不采集', async () => {
+  await t.test('没有变化时列表为空；仓库已全部移除时直接报告变化', async () => {
     const h = harness({ commits: { '2026-12-21': [oldCommit] }, drafts: { 'daily:2026-12-21': mondayBeforeNewCommit() } });
     const opened = await h.service.getOrCreateReportDraft('daily', '2026-12-21');
     assert.deepEqual(await h.service.checkSourceChanges(opened.draft.type, opened.draft.periodStart, opened.draft.revision), []);
@@ -393,7 +420,8 @@ test('打开已有草稿与新生成周报都附带变化列表', async (t) => {
     assert.deepEqual(await h.service.checkSourceChanges('daily', '2026-12-21', 'old-revision'), []);
     assert.equal(h.collectCount(), 1);
     h.state.settings.reportRepos = [];
-    assert.deepEqual(await h.service.checkSourceChanges(opened.draft.type, opened.draft.periodStart, opened.draft.revision), []);
+    assert.deepEqual(await h.service.checkSourceChanges(opened.draft.type, opened.draft.periodStart, opened.draft.revision),
+      STATUSES.map((repo) => ({ date: '2026-12-21', repoId: repo.id, kind: 'repo-removed' })));
     assert.equal(h.collectCount(), 1);
   });
 });

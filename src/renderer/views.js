@@ -280,10 +280,11 @@
   function reportItemRow({ item, index }, draft) {
     const manual = item.origin === 'manual';
     const fresh = !item.id;
+    const pendingModel = item.origin === 'llm' && !draft.reviewedAt;
     const originTag = manual
       ? '<span class="tag item-origin">手动添加 · 无提交来源</span>'
       : item.origin === 'llm'
-        ? '<span class="tag warn item-origin">待核实</span>'
+        ? `<span class="tag${pendingModel ? ' warn' : ''} item-origin">${pendingModel ? '待核实' : '模型总结'}</span>`
         : '<span class="tag item-origin">规则整理</span>';
     const count = (item.sources || []).length;
     const sources = manual ? '' : (item.sources || []).map((source) => itemSourceLine(source, draft)).join('');
@@ -470,7 +471,11 @@
           .filter(Boolean)
           .map((commit) => `<li>${commitLine(commit, 'source-commit')}</li>`)
           .join('');
-        const origin = entry.origin === 'manual' ? '<span class="tag">手动添加 · 无提交来源</span>' : entry.origin === 'llm' ? '<span class="tag warn">待核实</span>' : '';
+        const origin = entry.origin === 'manual'
+          ? '<span class="tag">手动添加 · 无提交来源</span>'
+          : entry.origin === 'llm'
+            ? `<span class="tag${draft.reviewedAt ? '' : ' warn'}">${draft.reviewedAt ? '模型总结' : '待核实'}</span>`
+            : '';
         return `<div class="source-daily-item">
             <div class="source-daily-text">${esc(entry.text)} ${origin}</div>
             ${refEntries(refIndexes, items)}
@@ -498,8 +503,14 @@
     if (usable && reviewed) {
       pill.textContent = dirty ? '已审核 · 有未保存修改' : `已审核 · ${ADW.fmtClock(draft.reviewedAt)}`;
       pill.className = `pill ${dirty ? 'pill-draft' : 'pill-confirmed'}`;
+    } else if (loading) {
+      pill.textContent = '生成中…';
+      pill.className = 'pill pill-draft';
+    } else if (draft && ['future', 'no-repos'].includes(draft.emptyReason)) {
+      pill.textContent = '暂无草稿';
+      pill.className = 'pill pill-draft';
     } else {
-      pill.textContent = loading ? '生成中…' : '草稿 · 待审核';
+      pill.textContent = '草稿 · 待审核';
       pill.className = 'pill pill-draft';
     }
     ADW.$('#report-dirty-badge').hidden = !dirty;
@@ -634,7 +645,6 @@
     const patch = {
       quickCaptureShortcut: ADW.$('#set-shortcut').value.trim(),
       openAtLogin: ADW.$('#set-open-at-login').checked,
-      paused: ADW.$('#set-paused').checked,
       excludedApps: lines('#set-excluded-apps'),
       excludedTitleKeywords: lines('#set-excluded-keywords'),
       reportRepos: repos.map((repo) => ({ id: repo.id, name: repo.name, path: repo.path })),

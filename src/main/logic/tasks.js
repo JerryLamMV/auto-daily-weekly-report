@@ -3,7 +3,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDateStr, toDateStr } from '../../shared/dates.js';
 import { STATUSES } from '../store.js';
-import { regenerateReport } from './report.js';
 
 export function cleanText(value, max = 300) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -95,8 +94,7 @@ export function updateTask(state, id, patch, now = Date.now()) {
 
   task.updatedAt = now;
 
-  const synced = syncReviewSnapshot(state, task, now);
-  if (synced) regenerateReport(state, task.decidedOn, now);
+  syncReviewSnapshot(state, task, now);
 
   return { ok: true, task };
 }
@@ -124,7 +122,7 @@ function deriveAction(task, date) {
 
 /**
  * 如果当天已完成收工核对，且用户在“当天”之内又手动改了任务，就把改动同步进当天快照，
- * 保证当天日报与今日进展一致。跨天之后修改不回写历史。
+ * 保证收工核对结果与今日进展一致。跨天之后修改不回写历史。
  */
 export function syncReviewSnapshot(state, task, now = Date.now()) {
   const today = toDateStr(now);

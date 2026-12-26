@@ -1,6 +1,6 @@
 # Spec · report-from-git：日报/周报草稿 = git 提交 → 大模型总结
 
-> 状态：设计稿，待用户确认。确认后才写实现计划；确认前不改产品代码。
+> 状态：已实现，进入维护。实现以当前 `dev` 分支代码和审核修复设计为准。
 > 日期：2026-12-26
 
 ## 1. 一句话
@@ -365,7 +365,7 @@ Authorization: Bearer {apiKey}
 └───────────────────────────────────────┴───────────────────────────────────┘
 ```
 
-- **左栏（草稿）**：按仓库分组。每条有单行编辑框、来源按钮和删除操作。展开来源时显示时间、短哈希、标题和可用的证据片段。未审核的模型条目标「待核实」，手动条目标「手动添加 · 无提交来源」。
+- **左栏（草稿）**：按仓库分组。每条有单行编辑框、来源按钮和删除操作。展开来源时显示时间、短哈希、标题和可用的证据片段。未审核的模型条目标「待核实」，已审核的模型条目标「模型总结」，手动条目标「手动添加 · 无提交来源」。
 - **右栏（来源）**：按仓库列出当天全部提交，显示引用该提交的条目入口或「未被引用」。周报按天显示生成时的日报状态及来源快照。读取失败、未来日期、无提交和未生成分别显示。发现更新时以独立提示列出日期，快照视图保持可追溯。
 - **审核与输出**：标记已审核时提示逐条对照来源核对事实。待审核、有未保存修改或空草稿时，禁用复制和导出，说明须先保存并审核。
 - 回退时顶部提示条改为黄色：「未能使用模型（原因：超时），以下为按规则整理的提交标题。」
@@ -387,7 +387,6 @@ Authorization: Bearer {apiKey}
 | `adw:report-draft:copy` `{type,date,revision}` | invoke | 校验审核状态，从已保存草稿生成并写入 HTML 和纯文本 |
 | `adw:report-draft:export` `{type,date,revision}` | invoke | 校验审核状态，导出含来源快照附录的 `.md` |
 | `adw:report-progress` | main → renderer | `{ key, message, step?, total? }` 生成进度 |
-| `adw:clipboard:write` `{text}` | invoke | 沿用现有非草稿页面的纯文本复制 |
 | `adw:repo:pick` `{suggestAuthor?}` | invoke | 选择并校验仓库，按需读取全局 Git 邮箱 |
 | `adw:ai:test` `{baseUrl, model, apiKey?}` | invoke（异步） | 向通过校验的地址发固定最小请求，返回状态、延迟或脱敏错误。只有地址与已保存绑定一致时可省略 `apiKey` |
 | `adw:settings:update` | invoke | 扩展支持 `reportRepos`、`reportAuthors`、`ai` |
@@ -397,7 +396,7 @@ Authorization: Bearer {apiKey}
 
 - 主进程统一校验正式生成和测试连接的地址。远程服务只允许 HTTPS。Ollama 本地可使用 HTTP 回环地址（`localhost`、`127.0.0.1`、`[::1]`）。拒绝 URL 内嵌凭据、查询参数和片段，统一尾斜杠等表示，再与保存的完整接口根地址（含路径）比较。请求禁止自动跟随重定向。
 - Key 明文保存在本机 `data.json`，与规范化后的 `baseUrl` 一起由主进程保存。地址相同且省略 Key 时保留原值。提交空字符串清除，提交新值则绑定到当前地址。更换地址时，只有用户主动输入并保存的 Key 才能用于新地址，否则清除旧绑定。无绑定的旧 Key 需要重新输入。
-- 测试连接使用用户这次输入的 Key，或者已绑定到同一地址的已保存 Key。测试不会保存凭据。用户输入的 Key 仅从设置页传入主进程，主进程不向渲染进程回传已保存的明文 Key。设置响应和事件只提供状态及掩码。Key 长度大于 4 时可显示末 4 位，其他情况只显示掩码。
+- 测试连接使用用户这次输入的 Key。只有省略 `apiKey` 字段且地址与绑定一致时才复用已保存的 Key，显式空字符串或空白值返回 `no-key` 且不发请求。测试不会保存凭据。用户输入的 Key 仅从设置页传入主进程，主进程不向渲染进程回传已保存的明文 Key。设置响应和事件只提供状态及掩码。Key 长度大于 4 时可显示末 4 位，其他情况只显示掩码。
 - 主进程校验报告和模型相关 IPC 的发送方及参数。日志、错误提示只使用固定错误码、HTTP 状态和本地预定义短消息。服务端响应、请求头、请求正文和原始异常不得写日志或随 IPC 错误返回。测试连接不展示模型回复。正式响应如包含本次请求使用的 Key，整次视为 `bad-output`，不写入草稿或返回给渲染层。
 
 **报告素材的出站范围**
@@ -414,7 +413,7 @@ Authorization: Bearer {apiKey}
 | `src/main/logic/report-draft.js` | 重写：删掉按任务 / 补记 / 窗口活动生成的 `buildDailyMarkdown`、`buildWeeklyMarkdown`、`buildReportDraftSources`、`refreshPristineDailyDraft`；保留并改造 `resolveReportPeriod`、`reportDraftKey`、`getOrCreateReportDraft`（改为异步）、`regenerateReportDraft`、`saveReportDraft`（改为按条目）、`setReportDraftReviewed`、`reportDraftFileName` |
 | 新模块（建议拆分，可调整） | `logic/git-commits.js`（解析、过滤、归日、去重、分桶）；`logic/llm-summary.js`（提示构造、输出校验、规则回退）；`logic/report-text.js`（复制文本 / HTML / 导出 Markdown）；主进程侧的 git 执行封装与模型请求封装 |
 | `src/main/logic/tasks.js`、`review.js` | 去掉对 `refreshPristineDailyDraft` 的 import 和调用 |
-| `src/main/logic/report.js` | **不动**（收工核对的旧版日报与本功能无关） |
+| `src/main/logic/report.js` | 已删除。历史 `reports` 字段仍由 Store 兼容读取，但不再生成、展示或通过 IPC 暴露 |
 | `src/main/store.js` | `defaultSettings` / `normalizeState` 增加新字段及规范化 |
 | `src/main/main.js` | `applySettings` 支持新字段、地址校验与 Key 绑定规则，冒烟测试断言改为新流程 |
 | `src/main/ipc.js`、`src/preload/preload.cjs` | 按 7.9 处理通道、参数与出参脱敏。主进程校验审核版本，同一期生成并发去重 |
@@ -423,7 +422,7 @@ Authorization: Bearer {apiKey}
 | `scripts/smoke.mjs`、`main.js` 冒烟段 | 见第 9 节 |
 | `README.md`、`docs/PRD.md`、`docs/技术方案.md` | 同步到新流程与新数据模型 |
 
-任务、快速补记、收工核对、窗口记录、旧版核对日报的功能**都不改**，只是不再参与报告草稿。
+任务、快速补记、收工核对和窗口记录功能保持独立。报告草稿是唯一的报告输出入口，历史收工日报字段继续保留以兼容旧数据。
 
 ## 9. 测试
 

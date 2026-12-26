@@ -34,35 +34,43 @@ export function computeEvidence(state, date, task) {
   const tokens = extractTokens(task.title);
   const evidence = [];
 
-  if (tokens.size > 0) {
-    const captures = state.captures.filter((c) => toDateStr(c.ts) === date);
-    const matchedCaptures = [];
-    for (const c of captures) {
-      const linked = c.taskId === task.id;
-      const matched = !linked && !c.taskId ? matchTokens(tokens, c.text) : [];
-      if (!linked && matchScore(matched) < MIN_MATCH_SCORE) continue;
-      matchedCaptures.push({
+  const captures = state.captures.filter((c) => toDateStr(c.ts) === date);
+  const matchedCaptures = [];
+  for (const c of captures) {
+    const linked = c.taskId === task.id;
+    const matched = !linked && !c.taskId && tokens.size > 0 ? matchTokens(tokens, c.text) : [];
+    if (!linked && matchScore(matched) < MIN_MATCH_SCORE) continue;
+    matchedCaptures.push({
+      kind: 'capture',
+      id: c.id,
+      ts: c.ts,
+      text: c.text,
+      captureKind: c.kind === 'done' ? 'done' : 'note',
+      linked,
+      matches: matched,
+      score: linked ? 100 : matchScore(matched),
+      evidence: {
         kind: 'capture',
         id: c.id,
         ts: c.ts,
         text: c.text,
         captureKind: c.kind === 'done' ? 'done' : 'note',
         linked,
-        matches: matched,
-        score: linked ? 100 : matchScore(matched),
-        evidence: {
-          kind: 'capture',
-          id: c.id,
-          ts: c.ts,
-          text: c.text,
-          captureKind: c.kind === 'done' ? 'done' : 'note',
-          linked,
-        },
-      });
-    }
-    matchedCaptures.sort((a, b) => (b.linked - a.linked) || (b.score - a.score) || (b.ts - a.ts));
-    for (const c of matchedCaptures.slice(0, MAX_CAPTURE_EVIDENCE)) evidence.push(c.evidence);
+      },
+    });
+  }
+  matchedCaptures.sort((a, b) => (
+    (Number(b.captureKind === 'done') - Number(a.captureKind === 'done'))
+    || (b.linked - a.linked)
+    || (b.score - a.score)
+    || (b.ts - a.ts)
+  ));
+  const doneCaptures = matchedCaptures.filter((capture) => capture.captureKind === 'done');
+  const noteCaptures = matchedCaptures.filter((capture) => capture.captureKind !== 'done');
+  for (const capture of doneCaptures) evidence.push(capture.evidence);
+  for (const capture of noteCaptures.slice(0, MAX_CAPTURE_EVIDENCE)) evidence.push(capture.evidence);
 
+  if (tokens.size > 0) {
     // 窗口活动：命中词元的片段，相邻同应用同标题的合成一段
     const acts = state.activities
       .filter((a) => a.date === date)

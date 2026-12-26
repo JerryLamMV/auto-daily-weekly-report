@@ -4,7 +4,6 @@ import { createTask, deleteTask, updateTask } from '../src/main/logic/tasks.js';
 import { applyReview } from '../src/main/logic/review.js';
 import { buildDayView, getReviewCandidates } from '../src/main/logic/view.js';
 import { computeReviewDraft } from '../src/main/logic/suggestions.js';
-import { buildReportMarkdown } from '../src/main/logic/report.js';
 import { defaultState } from '../src/main/store.js';
 
 const DATE = '2026-06-11';
@@ -92,29 +91,6 @@ test('第二天视图：顺延任务带着来源出现，继续处理的任务�
   assert.equal(nextDay.unfinished[0].reason, '等待销售确认');
 });
 
-test('日报包含完成依据、未完成原因/下一步/计划日期与明日计划', () => {
-  const ctx = setup();
-  applyReview(ctx.state, DATE, decisionsFor(ctx), EVENING);
-  const md = buildReportMarkdown(ctx.state, DATE, EVENING);
-  assert.match(md, /# 日报 · 2026-06-11/);
-  assert.ok(!md.includes('草稿'));
-  assert.match(md, /## 今日完成\n\n- 修复订单导入重复问题\n  - 依据：手动记录 17:00/);
-  assert.match(md, /## 未完成/);
-  assert.match(md, /- 核对客户名单\n  - 状态：进行中\n  - 原因：等待销售确认\n  - 下一步：明早联系负责人\n  - 计划日期：2026-06-12（明天）\n  - 安排：顺延/);
-  assert.match(md, /- 写周报\n  - 状态：进行中\n  - 下一步：今晚写完/);
-  assert.match(md, /## 暂缓\n\n- 整理需求文档/);
-  assert.match(md, /## 取消\n\n- 发版通知/);
-  assert.match(md, /## 明日计划\n\n- 核对客户名单（顺延）/);
-});
-
-test('未核对时生成的日报带草稿标记', () => {
-  const ctx = setup();
-  const md = buildReportMarkdown(ctx.state, DATE, EVENING);
-  assert.ok(md.includes('> 草稿：尚未完成收工核对'));
-  assert.match(md, /- 发版通知/); // 未完成列表里的存在
-  assert.match(md, /## 今日完成\n\n- （无）/);
-});
-
 test('顺延没有填写或填了今天，默认带到明天', () => {
   const ctx = setup();
   const res = applyReview(ctx.state, DATE, [
@@ -148,7 +124,7 @@ test('不合法的状态会被拒绝，不产生任何改动', () => {
   assert.equal(ctx.a.status, 'in_progress');
 });
 
-test('同一天内手动修改已核对任务，会同步进当天快照和日报；跨天修改不影响历史', () => {
+test('同一天内手动修改已核对任务，会同步进当天快照；跨天修改不影响历史', () => {
   const ctx = setup();
   applyReview(ctx.state, DATE, decisionsFor(ctx), EVENING);
   // 当天晚上把顺延日期改到后天

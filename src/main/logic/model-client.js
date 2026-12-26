@@ -50,13 +50,14 @@ export function modelUnavailableReason(ai) {
   return '';
 }
 
-const requestBody = (model, messages, withFormat) => ({
-  model,
-  temperature: 0.2,
-  max_tokens: 2000,
-  ...(withFormat ? { response_format: { type: 'json_object' } } : {}),
-  messages,
-});
+function completionLimits(baseUrl, model, temperature, maxTokens) {
+  // Kimi K3.1 Pro 官方接口固定采样温度，使用 max_completion_tokens 控制长度。
+  if ((baseUrl === 'https://api.moonshot.cn/v1' || baseUrl === 'https://api.moonshot.ai/v1')
+    && (model === 'kimi-k3.1-pro' || model === 'kimi-k3.1-pro-highspeed')) {
+    return { max_completion_tokens: maxTokens };
+  }
+  return { temperature, max_tokens: maxTokens };
+}
 
 function echoesKey(key, body, content) {
   if (key.length >= 8) return body.includes(key) || content.includes(key);
@@ -74,7 +75,9 @@ function echoesKey(key, body, content) {
 export async function requestSummary(ai, system, payload, fetchImpl) {
   const reason = modelUnavailableReason(ai);
   if (reason) return { ok: false, reason };
-  const url = `${normalizeBaseUrl(ai.baseUrl)}/chat/completions`;
+  const baseUrl = normalizeBaseUrl(ai.baseUrl);
+  const url = `${baseUrl}/chat/completions`;
+  const model = ai.model.trim();
   const init = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ai.apiKey}` },
@@ -83,10 +86,11 @@ export async function requestSummary(ai, system, payload, fetchImpl) {
     { role: 'system', content: system },
     { role: 'user', content: JSON.stringify(payload) },
   ];
-  const post = (withFormat) => send(fetchImpl, url, { ...init, body: JSON.stringify(requestBody(ai.model.trim(), messages, withFormat)) }, timeoutOf(ai));
+  const body = { model, ...completionLimits(baseUrl, model, 0.2, 2000), messages };
+  const post = (data) => send(fetchImpl, url, { ...init, body: JSON.stringify(data) }, timeoutOf(ai));
 
-  let outcome = await post(true);
-  if (outcome.status === 400 && /response_format/.test(outcome.text)) outcome = await post(false);
+  let outcome = await post({ ...body, response_format: { type: 'json_object' } });
+  if (outcome.status === 400 && /response_format/.test(outcome.text)) outcome = await post(body);
 
   if (outcome.reason) return { ok: false, reason: outcome.reason };
   if (!isHttpOk(outcome)) return { ok: false, reason: `http-${outcome.status}` };
@@ -122,15 +126,16 @@ export async function testConnection(savedAi, form, fetchImpl) {
   }
   const model = typeof form?.model === 'string' ? form.model.trim() : '';
   if (!model) return reject('invalid-config');
+  const hasApiKeyField = form && Object.prototype.hasOwnProperty.call(form, 'apiKey') && form.apiKey !== undefined;
   const typedKey = typeof form?.apiKey === 'string' ? form.apiKey.trim() : '';
-  const boundKey = savedAi?.apiKey && savedAi.apiKeyBaseUrl === baseUrl ? savedAi.apiKey : '';
+  const boundKey = !hasApiKeyField && savedAi?.apiKey && savedAi.apiKeyBaseUrl === baseUrl ? savedAi.apiKey : '';
   const apiKey = typedKey || boundKey;
   if (!apiKey) return reject('no-key');
 
   const outcome = await send(fetchImpl, `${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, temperature: 0, max_tokens: 16, messages: [{ role: 'user', content: TEST_PROMPT }] }),
+    body: JSON.stringify({ model, ...completionLimits(baseUrl, model, 0, 16), messages: [{ role: 'user', content: TEST_PROMPT }] }),
   }, timeoutOf(savedAi));
   if (outcome.reason) return reject(outcome.reason, Date.now() - started);
   if (!isHttpOk(outcome)) return reject(`http-${outcome.status}`, Date.now() - started);
