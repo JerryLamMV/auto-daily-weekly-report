@@ -35,6 +35,7 @@ test('清理先于截断并保留原始映射', async (t) => {
     const cases = [
       ['联系 zhang.san@example.com 或 LI.Si@example.com.cn。', '联系 或 。'],
       ['路径 C:\\Users\\test\\a.txt、D:/Project/X/y.js、\\\\server\\share\\doc、/home/dev/build/x 和 ~/notes 要删', '路径 、 、 、 和 要删'],
+      ['检查 "C:\\Program Files\\内部项目\\配置.json" 和 "/home/dev/内部 项目/配置.json" 的加载逻辑', '检查 和 的加载逻辑'],
       ['API_KEY=abc123DEF password: hunter2! access_token: "q w e" 用 Bearer eyJhbGciOi.eyJzdWIi.eyJzaWci.abc 调用，sk-abcdefghijklmnopqrstuvwxyz0123456789', '用 调用，'],
       ['数据 QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= 已记录', '数据 已记录'],
       ['修复登录问题。\n\n```js\nconst token = getToken();\nconsole.log(token);\n```\n\n后续说明。', '修复登录问题。\n\n后续说明。'],
@@ -48,6 +49,10 @@ test('清理先于截断并保留原始映射', async (t) => {
       ['{\n  "name": "demo",\n  "debug": true\n}', ''],
       ['回退到 63798fb（20261226 版），命令 0x23，提交 1a2b3c4d5e', '回退到 （20261226 版），命令 0x23，提交'],
       ['见 https://example.com/docs/x?a=1 和 https://example.com/reset?token=abcdef 以及 https://user:pw@example.com/x', '见 https://example.com/docs/x?a=1 和 以及'],
+      ['更新认证 Authorization: Bearer 123456789012 后继续处理', '更新认证 后继续处理'],
+      ['清除 authorization: Bearer ok 和 Authorization: Basic YTpi 后重试', '清除 和 后重试'],
+      ['检查 https://example.com/reset?%74oken=abcdef 和 https://example.com/invite/sk-example1234 后继续', '检查 和 后继续'],
+      ['检查 HTTPS://example.com/callback#access_token=short 和 https://example.com/docs#keyboard 后继续', '检查 和 https://example.com/docs#keyboard 后继续'],
       ['修复完成\r\n\r\nCo-authored-by: 李四 <lisi@example.com>\r\nSigned-off-by: 张三 <zhang@example.com>', '修复完成'],
       // 自然语言原样保留：类型前缀、列表、十六进制编号、issue 号
       ['feat: 接入固件新增 0x23 配置子命令\n\n- 新增子命令，支持读取序列号\n- 修复 AI Tracking 面板在 RTSP 就绪前刷新的问题（issue #12）', 'feat: 接入固件新增 0x23 配置子命令\n\n- 新增子命令，支持读取序列号\n- 修复 AI Tracking 面板在 RTSP 就绪前刷新的问题（issue #12）'],

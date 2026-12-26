@@ -106,10 +106,12 @@ function stripSuspiciousLines(text) {
   return infos;
 }
 
-const URL_RE = /\b(?:https?|file):\/\/[^\s<>"'）】，。；、]+/g;
+const URL_RE = /\b(?:https?|file):\/\/[^\s<>"'）】，。；、]+/gi;
 const EMAIL_RE = /[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+/g;
+const AUTH_RE = /\b(?:authorization\s*[:=]\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+|Bearer\s+[A-Za-z0-9._~+/=-]{8,})/gi;
 const ASSIGN_RE = /\b([\w.\-]{1,64})(\s*[:=]\s*)(?:"[^"]{1,200}"|'[^']{1,200}'|[^\s,;，；、)）]{1,200})/g;
-const SECRET_TOKEN_RE = /\b(?:eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})/g;
+const SECRET_TOKEN_RE = /\b(?:eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})/g;
+const QUOTED_PATH_RE = /(["'])(?:[A-Za-z]:[\\/]|\\\\|~?\/)(?:(?!\1).)*\1/g;
 // 路径段里允许的字符：不含空白、分隔符、引号括号和中英文标点——它们在正文里是路径的结束
 const SEGMENT = String.raw`[^\s\\/:*?"<>|,;()\[\]{}\u3000-\u303f\uff00-\uffef]`;
 const WIN_PATH_RE = new RegExp(String.raw`\b[A-Za-z]:[\\/](?:${SEGMENT}*[\\/])*${SEGMENT}*`, 'g');
@@ -128,21 +130,35 @@ function isCredentialKey(key) {
     || (words.length > 1 && words.some((word) => word === 'key' || word === 'auth'));
 }
 
+function containsSensitiveUrlData(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === 'file:' || url.username || url.password) return true;
+    const fragmentParams = new URLSearchParams(url.hash.slice(1).split('&').filter((part) => part.includes('=')).join('&'));
+    for (const key of [...url.searchParams.keys(), ...fragmentParams.keys()]) {
+      if (/key|token|secret|passw|pwd|sig|auth|credential/i.test(key)) return true;
+    }
+    const decoded = decodeURIComponent(`${url.pathname}${url.search}${url.hash}`);
+    return decoded.search(SECRET_TOKEN_RE) >= 0 || decoded.search(EMAIL_RE) >= 0 || decoded.search(HEX_TOKEN_RE) >= 0;
+  } catch {
+    return true;
+  }
+}
+
 // 行内清理：移除邮箱、凭据、密钥样式的长串、哈希和绝对路径。普通 URL 先存起来，最后原样放回。
 function redactLine(line) {
   const urls = [];
   let text = line.replace(URL_RE, (url) => {
-    const leaks = /^file:/i.test(url) // file:// 后面就是本地路径
-      || /\/\/[^/\s]*@/.test(url) // 内嵌凭据
-      || /[?&][\w-]*(?:key|token|secret|passw|pwd|sig|auth|credential)[\w-]*=/i.test(url); // 查询参数里带凭据
-    if (leaks) return ' ';
+    if (containsSensitiveUrlData(url)) return ' ';
     urls.push(url);
     return `\u0000${urls.length - 1}\u0000`;
   });
   text = text
     .replace(EMAIL_RE, ' ')
+    .replace(AUTH_RE, ' ')
     .replace(ASSIGN_RE, (match, key) => (isCredentialKey(key) ? ' ' : match))
     .replace(SECRET_TOKEN_RE, ' ')
+    .replace(QUOTED_PATH_RE, ' ')
     .replace(WIN_PATH_RE, ' ')
     .replace(UNC_PATH_RE, ' ')
     .replace(HOME_PATH_RE, ' ')

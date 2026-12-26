@@ -87,6 +87,17 @@ test('只向绑定地址发送并限制重试', async (t) => {
     assert.equal(unrelated.calls.length, 1);
   });
 
+  await t.test('Kimi K3.1 Pro 官方接口的测试和总结均省略固定的温度参数', async () => {
+    const baseUrl = 'https://api.moonshot.cn/v1';
+    const model = 'kimi-k3.1-pro';
+    const { calls, fetchImpl } = stub([completion('ok'), completion('{"repos":[]}')]);
+    assert.equal((await testConnection({}, form({ baseUrl, model }), fetchImpl)).ok, true);
+    assert.equal((await requestSummary(ready({ baseUrl, model, apiKeyBaseUrl: baseUrl }), SYSTEM, PAYLOAD, fetchImpl)).ok, true);
+    assert.deepEqual(bodyOf(calls[0]), { model, max_completion_tokens: 16, messages: [{ role: 'user', content: '请只回复 ok。' }] });
+    assert.deepEqual(Object.keys(bodyOf(calls[1])).sort(), ['max_completion_tokens', 'messages', 'model', 'response_format']);
+    assert.equal(bodyOf(calls[1]).max_completion_tokens, 2000);
+  });
+
   await t.test('HTTP 错误、重定向、网络异常映射为固定原因，不转发响应原文', async () => {
     for (const status of [401, 429, 500]) {
       const { calls, fetchImpl } = stub([new Response(`SERVER-BODY-${status}`, { status })]);
