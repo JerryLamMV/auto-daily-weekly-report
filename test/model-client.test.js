@@ -203,10 +203,11 @@ test('只向绑定地址发送并限制重试', async (t) => {
     assert.deepEqual(await testConnection(ready({ apiKeyBaseUrl: '' }), form({ apiKey: undefined }), unbound.fetchImpl), { ok: false, latencyMs: 0, reason: 'no-key' });
     const rebound = stub([completion('ok')]);
     assert.deepEqual(await testConnection(ready({ apiKeyBaseUrl: 'https://a.test/v1' }), form({ baseUrl: 'https://a.test/V1', apiKey: undefined }), rebound.fetchImpl), { ok: false, latencyMs: 0, reason: 'no-key' });
-    const emptyKey = stub([completion('ok')]);
-    // 空字符串 = 没填（设置页的密码框本来就是空的），与省略相同：地址匹配就用已存的 Key
-    assert.equal((await testConnection(ready(), form({ apiKey: '' }), emptyKey.fetchImpl)).ok, true);
-    assert.equal(emptyKey.calls[0].options.headers.Authorization, 'Bearer ' + SECRET);
+    for (const key of ['', '   ', null, 0]) {
+      const emptyKey = stub([completion('ok')]);
+      assert.deepEqual(await testConnection(ready(), form({ apiKey: key }), emptyKey.fetchImpl), { ok: false, latencyMs: 0, reason: 'no-key' }, String(key));
+      assert.equal(emptyKey.calls.length, 0, String(key));
+    }
     const mismatchedCalls = [...other.calls, ...unbound.calls, ...rebound.calls];
     assert.equal(mismatchedCalls.length, 0);
     assert.equal('Authorization' in same.calls[0].options.headers, true);

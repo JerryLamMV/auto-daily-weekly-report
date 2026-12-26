@@ -31,7 +31,7 @@ Windows 个人版 v0.1（Electron 桌面应用）。产品定义见 [docs/PRD.md
 ```bash
 npm install          # 首次安装后如提示 active-win 未执行 install 脚本，见下方说明
 npm start            # 启动应用（托盘 + 主窗口）
-npm test             # 逻辑层单元测试（node --test，163 个用例，离线）
+npm test             # 逻辑层单元测试（node --test，全部离线）
 npm run smoke        # 冒烟测试：在临时目录建两个真实 git 仓库，启动 Electron 逐页截图，跑通采集、编辑、审核、复制与导出
 npm run icons        # 重新生成 assets/ 下的图标（纯 Node）
 ```
@@ -78,10 +78,9 @@ src/
       activity.js            活动合并、清理、时间线聚合
       keywords.js            中英关键词提取与匹配
       suggestions.js         线索收集与规则版状态建议
-      review.js              收工核对确认（写入任务 + 当天快照 + 日报）
+      review.js              收工核对确认（写入任务 + 当天快照）
       tasks.js               任务手动增删改
       view.js                今日进展读模型（核对前实时 / 核对后快照）
-      report.js              收工核对快照对应的旧版日报 Markdown 缓存
       report-draft.js        报告周期解析与草稿键
       git-commits.js         git log 输出解析、作者/区间过滤、按作者日期分桶去重
       report-settings.js     报告设置（仓库、作者、模型）校验与 Key 绑定规则

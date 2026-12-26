@@ -4,7 +4,6 @@
 import { addDays, isDateStr } from '../../shared/dates.js';
 import { STATUSES } from '../store.js';
 import { cleanText, findTask } from './tasks.js';
-import { regenerateReport } from './report.js';
 import { getReviewCandidates } from './view.js';
 
 function sanitizeEvidence(value) {
@@ -131,6 +130,5 @@ export function applyReview(state, date, decisions, now = Date.now()) {
   }
 
   state.reviews[date] = { confirmedAt: now, items };
-  regenerateReport(state, date, now);
-  return { ok: true, review: state.reviews[date], report: state.reports[date] };
+  return { ok: true, review: state.reviews[date] };
 }

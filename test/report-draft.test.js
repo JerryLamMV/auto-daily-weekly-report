@@ -50,12 +50,12 @@ test('核对和任务更新不改变 Git 草稿', () => {
   state.reportDrafts[reportDraftKey('weekly', WEEK_START)] = sampleDraft(WEEK_START, 200);
   const beforeReview = structuredClone(state.reportDrafts);
 
-  // 收工核对：旧的核对日报照常生成，Git 草稿不动
+  // 收工核对不再生成旧版报告，Git 草稿保持不变
   applyReview(state, DATE, [{ taskId: task.id, finalStatus: 'done', action: 'done' }], at(3, 18));
-  assert.ok(state.reports[DATE] && typeof state.reports[DATE].markdown === 'string');
+  assert.equal(state.reports[DATE], undefined);
   assert.deepEqual(state.reportDrafts, beforeReview);
 
-  // 核对之后再改任务：核对日报重新生成，Git 草稿仍然不动
+  // 核对之后再改任务，Git 草稿仍然不动
   updateTask(state, task.id, { status: 'in_progress' }, at(3, 19));
   updateTask(state, task.id, { status: 'blocked', reason: '等待确认' }, at(3, 20));
   createTask(state, { title: '新增的任务', date: DATE, now: at(3, 21) });

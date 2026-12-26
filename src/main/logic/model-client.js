@@ -126,8 +126,9 @@ export async function testConnection(savedAi, form, fetchImpl) {
   }
   const model = typeof form?.model === 'string' ? form.model.trim() : '';
   if (!model) return reject('invalid-config');
+  const hasApiKeyField = form && Object.prototype.hasOwnProperty.call(form, 'apiKey') && form.apiKey !== undefined;
   const typedKey = typeof form?.apiKey === 'string' ? form.apiKey.trim() : '';
-  const boundKey = savedAi?.apiKey && savedAi.apiKeyBaseUrl === baseUrl ? savedAi.apiKey : '';
+  const boundKey = !hasApiKeyField && savedAi?.apiKey && savedAi.apiKeyBaseUrl === baseUrl ? savedAi.apiKey : '';
   const apiKey = typedKey || boundKey;
   if (!apiKey) return reject('no-key');
 

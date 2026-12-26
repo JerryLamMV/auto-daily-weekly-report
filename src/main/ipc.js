@@ -9,7 +9,6 @@ import { isDateStr, toDateStr } from '../shared/dates.js';
 import { buildDayView } from './logic/view.js';
 import { computeReviewDraft } from './logic/suggestions.js';
 import { applyReview } from './logic/review.js';
-import { buildReportMarkdown, regenerateReport } from './logic/report.js';
 import { createTask, updateTask, deleteTask, cleanText, cleanMultiline } from './logic/tasks.js';
 import { buildTimeline } from './logic/activity.js';
 import { inspectRepo, globalGitEmail } from './git.js';
@@ -56,13 +55,6 @@ const probeMessage = (result) => {
   return PROBE_MESSAGES[result.reason] || '连接失败';
 };
 
-function reportPayload(state, date) {
-  const cached = state.reports[date];
-  const confirmed = Boolean(state.reviews[date]);
-  const markdown = confirmed && cached && cached.confirmed ? cached.markdown : buildReportMarkdown(state, date);
-  return { date, confirmed, confirmedAt: state.reviews[date] ? state.reviews[date].confirmedAt : null, markdown, generatedAt: cached ? cached.generatedAt : null };
-}
-
 function captureOptions(state) {
   const today = toDateStr(new Date());
   const order = { blocked: 0, in_progress: 1, not_started: 2 };
@@ -74,7 +66,7 @@ function captureOptions(state) {
 }
 
 export function registerIpc(ctx) {
-  const { getState, persist, notifyData, applySettings, setPaused, openCaptureWindow, getInfo, getMainWindow, getCaptureWindow, fetchImpl, reportService, writeDraft } = ctx;
+  const { getState, commitMutation, notifyData, applySettings, setPaused, openCaptureWindow, getInfo, getMainWindow, getCaptureWindow, fetchImpl, reportService, writeDraft } = ctx;
 
   // 只接受应用自己的窗口、顶层 frame、已加载的本地页面发来的调用
   const senderPage = (event) => {
@@ -115,11 +107,6 @@ export function registerIpc(ctx) {
     });
   };
 
-  const changed = (reason) => {
-    persist();
-    notifyData(reason);
-  };
-
   handle('adw:bootstrap', ({ date }) => {
     const s = getState();
     const today = toDateStr(new Date());
@@ -141,7 +128,6 @@ export function registerIpc(ctx) {
       todayBacklog: backlog,
       viewDateView: viewDate === today ? todayView : buildDayView(s, viewDate),
       viewDateTimeline: buildTimeline(s, viewDate),
-      viewDateReport: reportPayload(s, viewDate),
     };
   });
 
@@ -153,42 +139,34 @@ export function registerIpc(ctx) {
   });
 
   handle('adw:task:add', ({ title, date }) => {
-    const s = getState();
     const today = toDateStr(new Date());
-    const result = createTask(s, { title, date: isDateStr(date) ? date : today, now: Date.now() });
-    if (result.ok) changed('tasks');
-    return result;
+    return commitMutation('tasks', () => createTask(getState(), { title, date: isDateStr(date) ? date : today, now: Date.now() }));
   });
 
   handle('adw:task:update', ({ id, patch }) => {
-    const s = getState();
-    const result = updateTask(s, String(id || ''), patch || {}, Date.now());
-    if (result.ok) changed('tasks');
-    return result;
+    return commitMutation('tasks', () => updateTask(getState(), String(id || ''), patch || {}, Date.now()));
   });
 
   handle('adw:task:delete', ({ id }) => {
-    const s = getState();
-    const result = deleteTask(s, String(id || ''));
-    if (result.ok) changed('tasks');
-    return result;
+    return commitMutation('tasks', () => deleteTask(getState(), String(id || '')));
   });
 
   handle('adw:capture:add', ({ text, kind, taskId }) => {
-    const s = getState();
     const content = cleanMultiline(text, 2000);
     if (!content) return { ok: false, error: '补记内容不能为空' };
-    const task = taskId ? s.tasks.find((t) => t.id === taskId) : null;
-    const capture = {
-      id: randomUUID(),
-      ts: Date.now(),
-      text: content,
-      kind: kind === 'done' ? 'done' : 'note',
-      taskId: task ? task.id : null,
-    };
-    s.captures.push(capture);
-    changed('captures');
-    return { ok: true, capture };
+    return commitMutation('captures', () => {
+      const state = getState();
+      const task = taskId ? state.tasks.find((t) => t.id === taskId) : null;
+      const capture = {
+        id: randomUUID(),
+        ts: Date.now(),
+        text: content,
+        kind: kind === 'done' ? 'done' : 'note',
+        taskId: task ? task.id : null,
+      };
+      state.captures.push(capture);
+      return { ok: true, capture };
+    });
   });
 
   handle('adw:capture:options', () => {
@@ -197,33 +175,8 @@ export function registerIpc(ctx) {
   });
 
   handle('adw:review:confirm', ({ date, decisions }) => {
-    const s = getState();
     const d = isDateStr(date) ? date : toDateStr(new Date());
-    const result = applyReview(s, d, decisions, Date.now());
-    if (result.ok) changed('review');
-    return result;
-  });
-
-  handle('adw:report:regenerate', ({ date }) => {
-    const s = getState();
-    const d = isDateStr(date) ? date : toDateStr(new Date());
-    regenerateReport(s, d, Date.now());
-    changed('report');
-    return { ok: true, report: reportPayload(s, d) };
-  });
-
-  handle('adw:report:export', async ({ date }) => {
-    const s = getState();
-    const d = isDateStr(date) ? date : toDateStr(new Date());
-    const payload = reportPayload(s, d);
-    const result = await dialog.showSaveDialog({
-      title: '导出日报',
-      defaultPath: `日报-${d}.md`,
-      filters: [{ name: 'Markdown', extensions: ['md'] }],
-    });
-    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
-    fs.writeFileSync(result.filePath, payload.markdown, 'utf8');
-    return { ok: true, path: result.filePath };
+    return commitMutation('review', () => applyReview(getState(), d, decisions, Date.now()));
   });
 
   // 选文件夹并确认是 git 工作树，返回归一后的仓库根；不是仓库时返回固定原因
@@ -266,15 +219,10 @@ export function registerIpc(ctx) {
   handle('adw:report-draft:copy', ({ type, date, revision }) => reportActions.copy({ type, date, revision }));
   handle('adw:report-draft:export', ({ type, date, revision }) => reportActions.exportFile({ type, date, revision }));
 
-  handle('adw:clipboard:write', async ({ text }) => {
-    await clipboard.writeText(String(text || ''));
-    return { ok: true };
-  });
-
   // 报告设置里可能要解析仓库根目录，保存是异步的；校验失败时一个字段都不写
   handle('adw:settings:update', async ({ patch }) => {
     const result = await applySettings(patch || {});
-    if (result.ok) changed('settings');
+    if (result.ok) notifyData('settings');
     return result;
   });
 
@@ -294,5 +242,5 @@ export function registerIpc(ctx) {
     return { ok: true };
   });
 
-  return { reportPayload, captureOptions, sanitize: { cleanText } };
+  return { captureOptions, sanitize: { cleanText } };
 }

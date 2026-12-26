@@ -319,12 +319,72 @@ test('服务商预设的根地址合法，且不会被重复加上 /chat/complet
   assert.deepEqual(list.at(-1), { id: 'custom', name: '自定义', baseUrl: '', model: '' });
 });
 
+test('报告视图按整份审核状态显示模型标签，空周期显示中性状态', () => {
+  const { ADW, elements } = loadViewsDom();
+  const draft = {
+    type: 'daily', periodStart: '2026-12-26', periodEnd: '2026-12-26', revision: 'd1',
+    reviewedAt: null, repos: [{ id: 'r1', name: 'Alpha' }], commits: [],
+  };
+  const item = { id: 'i1', repoId: 'r1', origin: 'llm', text: '模型内容', sources: [] };
+  ADW.renderReportItems({ draft, items: [item], loading: false });
+  assert.match(elements.get('#report-items').innerHTML, /待核实/);
+
+  draft.reviewedAt = 123;
+  ADW.renderReportItems({ draft, items: [item], loading: false });
+  assert.match(elements.get('#report-items').innerHTML, /模型总结/);
+  assert.doesNotMatch(elements.get('#report-items').innerHTML, /待核实/);
+
+  const weekly = {
+    type: 'weekly', periodStart: '2026-12-21', periodEnd: '2026-12-27', revision: 'w1', reviewedAt: 456,
+    repos: [{ id: 'r1', name: 'Alpha' }],
+    days: [{ date: '2026-12-26', dailyRevision: 'd1', generatedBy: 'llm', collection: [],
+      dailyItems: [{ id: 'd1', repoId: 'r1', origin: 'llm', text: '日报内容', sources: [] }], commits: [] }],
+  };
+  ADW.renderReportSources({ draft: weekly, items: [] });
+  assert.match(elements.get('#report-sources').innerHTML, /模型总结/);
+  weekly.reviewedAt = null;
+  ADW.renderReportSources({ draft: weekly, items: [] });
+  assert.match(elements.get('#report-sources').innerHTML, /待核实/);
+
+  ADW.renderReportStatus({
+    draft: { type: 'daily', periodStart: '2026-12-28', periodEnd: '2026-12-28', emptyReason: 'future', items: [] },
+    items: [], changes: [], notes: [], dirty: false, saving: false, loading: false, progress: '', reportType: 'daily',
+  });
+  assert.equal(elements.get('#report-status').textContent, '暂无草稿');
+});
+
 // views.js 是挂在 window.ADW 上的浏览器脚本：给它一个最小的 window，在 Node 里原样执行
 function loadViews() {
   const sandbox = { window: { ADW: { esc: (value) => String(value ?? ''), STATUS_LABELS: {}, STATUS_ORDER: [], ACTION_LABELS: {} } } };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(new URL('../src/renderer/views.js', import.meta.url), 'utf8'), sandbox, { filename: 'views.js' });
   return sandbox.window.ADW;
+}
+
+function loadViewsDom() {
+  const elements = new Map();
+  const element = () => ({
+    innerHTML: '', textContent: '', hidden: false, className: '', disabled: false, title: '', dataset: {},
+    setAttribute() {},
+  });
+  const sandbox = {
+    window: {
+      ADW: {
+        esc: (value) => String(value ?? ''), STATUS_LABELS: {}, STATUS_ORDER: [], ACTION_LABELS: {},
+        $: (selector) => {
+          if (!elements.has(selector)) elements.set(selector, element());
+          return elements.get(selector);
+        },
+        $$: (selector) => selector === '[data-report-type]' ? [] : [],
+        fmtClock: () => '12:34',
+        localToday: () => '2026-12-27',
+        truncate: (value, max) => String(value).slice(0, max),
+      },
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(new URL('../src/renderer/views.js', import.meta.url), 'utf8'), sandbox, { filename: 'views.js' });
+  return { ADW: sandbox.window.ADW, elements };
 }
 
 function recordedFetch(responses) {

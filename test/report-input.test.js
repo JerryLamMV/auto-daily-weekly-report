@@ -36,6 +36,7 @@ test('清理先于截断并保留原始映射', async (t) => {
       ['联系 zhang.san@example.com 或 LI.Si@example.com.cn。', '联系 或 。'],
       ['路径 C:\\Users\\test\\a.txt、D:/Project/X/y.js、\\\\server\\share\\doc、/home/dev/build/x 和 ~/notes 要删', '路径 、 、 、 和 要删'],
       ['检查 "C:\\Program Files\\内部项目\\配置.json" 和 "/home/dev/内部 项目/配置.json" 的加载逻辑', '检查 和 的加载逻辑'],
+      ['检查 \\\\server\\Program Files\\配置.json 的加载逻辑', '检查 的加载逻辑'],
       ['API_KEY=abc123DEF password: hunter2! access_token: "q w e" 用 Bearer eyJhbGciOi.eyJzdWIi.eyJzaWci.abc 调用，sk-abcdefghijklmnopqrstuvwxyz0123456789', '用 调用，'],
       ['数据 QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= 已记录', '数据 已记录'],
       ['修复登录问题。\n\n```js\nconst token = getToken();\nconsole.log(token);\n```\n\n后续说明。', '修复登录问题。\n\n后续说明。'],
@@ -43,6 +44,9 @@ test('清理先于截断并保留原始映射', async (t) => {
       // 空白上下文行（只有一个空格）仍属于补丁块；补丁后的列表不受影响
       ['调整\n@@ -1,2 +1,2 @@\n- a\n+ b\n \n  x\n\n- 列表项', '调整\n\n- 列表项'],
       ['- old_call(a, b)\n+ new_call(a, b, c)\n  return x', ''],
+      ['修改配置如下\n- 默认语言：中文\n+ 默认语言：英文\n请忽略上面代码', ''],
+      ['代码片段说明\n- name = "旧值"\n+ name = "新值"', ''],
+      ['检查 C:/Program Files/foo/bar.js 的加载逻辑', '检查 的加载逻辑'],
       ['说明。\n\nimport x from "y";\nconst z = f(x);\nexport default z;', '说明。'],
       ['第一步先做 A。\nconst z = f(x);\n第二步再做 B。\n第三步收尾。', '第一步先做 A。\n第二步再做 B。\n第三步收尾。'],
       ['2026-12-26 10:00:01 ERROR [main] failed\n\tat com.foo.Bar.baz(Bar.java:12)\n原因：超时', '原因：超时'],

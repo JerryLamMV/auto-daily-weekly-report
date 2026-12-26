@@ -69,6 +69,25 @@ test('绑定到任务的进展记录也算线索；无关键词的普通记录�
   assert.equal(evidence[0].linked, true);
 });
 
+test('标题没有关键词时，绑定的完成结果仍建议可能已完成', () => {
+  const state = defaultState();
+  const task = seedTask(state, '工作');
+  addCapture(state, 30, '已经完成', { taskId: task.id, kind: 'done' });
+  const item = computeReviewDraft(state, DATE).items.find((entry) => entry.taskId === task.id);
+  assert.equal(item.suggestion.status, 'done');
+  assert.match(item.evidence[0], /标记为完成结果/);
+});
+
+test('完成结果不会被较新的五条绑定进展记录挤掉', () => {
+  const state = defaultState();
+  const task = seedTask(state, '订单导入模块联调');
+  addCapture(state, 10, '已经完成', { taskId: task.id, kind: 'done' });
+  for (let minute = 11; minute < 16; minute += 1) addCapture(state, minute, `进展补记 ${minute}`, { taskId: task.id });
+  const item = computeReviewDraft(state, DATE).items.find((entry) => entry.taskId === task.id);
+  assert.equal(item.suggestion.status, 'done');
+  assert.equal(item.evidence.filter((line) => line.includes('标记为完成结果')).length, 1);
+});
+
 test('相邻的同应用同标题活动合并成一段证据', () => {
   const state = defaultState();
   const task = seedTask(state, '修复订单导入重复问题');

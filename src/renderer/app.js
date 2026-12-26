@@ -20,6 +20,7 @@
     refreshTimer: null,
     reportType: 'daily',
     reportDate: ADW.localToday(),
+    reportWeekStart: ADW.startOfWeekStr(ADW.localToday()),
     reportDraft: null, // 主进程保存的草稿
     reportItems: [], // 编辑副本
     reportChanges: [],
@@ -44,6 +45,7 @@
     if (nowToday !== S.today) {
       if (S.viewDate === S.today) S.viewDate = nowToday;
       if (S.reportDate === S.today) S.reportDate = nowToday;
+      if (S.reportWeekStart === ADW.startOfWeekStr(S.today)) S.reportWeekStart = ADW.startOfWeekStr(nowToday);
       S.today = nowToday;
     }
   }
@@ -223,7 +225,7 @@
   // ---------- 报告草稿（日报 / 周报） ----------
 
   function expectedReportStart() {
-    return S.reportType === 'weekly' ? ADW.startOfWeekStr(S.reportDate) : S.reportDate;
+    return S.reportType === 'weekly' ? S.reportWeekStart : S.reportDate;
   }
 
   // 当前选择对应的那一份已保存草稿；键不一致说明正在切换周期，这时不展示旧稿
@@ -257,7 +259,7 @@
   };
   // 全量重画（载入、保存、增删条目后）。左栏结构没变时 views 会跳过重画
   function renderReportSection() {
-    $('#report-date').value = S.reportDate;
+    $('#report-date').value = expectedReportStart();
     ADW.renderReportView(reportProps());
   }
 
@@ -267,7 +269,8 @@
     const keepEdits = S.reportDirty && Boolean(S.reportDraft)
       && S.reportDraft.key === draft.key && S.reportDraft.revision === draft.revision;
     S.reportType = draft.type;
-    S.reportDate = draft.periodStart;
+    if (draft.type === 'weekly') S.reportWeekStart = draft.periodStart;
+    else S.reportDate = draft.periodStart;
     S.reportDraft = draft;
     S.reportChanges = Array.isArray(res.changes) ? res.changes : [];
     S.reportNotes = [
@@ -283,7 +286,7 @@
   async function loadReportDraft() {
     const token = ++S.reportRequest;
     const reqType = S.reportType;
-    const reqDate = S.reportDate;
+    const reqDate = expectedReportStart();
     S.reportLoading = true;
     S.reportProgress = '';
     renderReportSection();
@@ -323,11 +326,12 @@
       return;
     }
     if (!confirmDiscardReportChanges()) {
-      $('#report-date').value = S.reportDate;
+      $('#report-date').value = expectedReportStart();
       return;
     }
     S.reportType = type;
-    S.reportDate = nextStart;
+    if (type === 'weekly') S.reportWeekStart = nextStart;
+    else S.reportDate = nextStart;
     await loadReportDraft();
   }
 

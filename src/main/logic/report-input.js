@@ -23,8 +23,6 @@ const PATCH_LINE = /^[ +\-\\]/;
 const TRAILER = /^(?:co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by|suggested-by|reported-by|cc):/i;
 const LOG_LINE = /^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?(?:\s*\[[^\]]*\])?\s*[\[(]?(?:INFO|WARN(?:ING)?|ERROR|DEBUG|TRACE|FATAL|NOTICE|CRITICAL)\b|^\s*at\s+[\w.$<>/]+\([^()\s]*:\d+\)\s*$|^\s*File "[^"]+", line \d+/;
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)/;
-const CJK = /[\u3400-\u9fff\uf900-\ufaff]/;
-
 // 一行「像代码」的迹象：注释、关键字开头的语句、赋值、分号或花括号结尾、单行标签、JSON 字段、key=value 配置
 const CODE_LINE = [
   /^(?:\/\/|\/\*+|<!--|-->$)/,
@@ -42,6 +40,28 @@ const CODE_LINE = [
   /^[\w.$]+\(\);?$/,
 ];
 const isCodeLine = (line) => CODE_LINE.some((pattern) => pattern.test(line));
+const CODE_FRAGMENT = [
+  /^[\w.$[\]"']+\s*[:=]\s*\S/,
+  /^[\w.$-]+\s*\([^)]*\)/,
+  /[{};]/,
+  /(?:=>|&&|\|\||\+\+|--|::|->)/,
+  /^(?:const|let|var|import|export|return|throw|if|for|while)\b/,
+];
+const looksLikeCodeFragment = (line) => CODE_FRAGMENT.some((pattern) => pattern.test(line));
+
+function sharedPrefixLength(left, right) {
+  let index = 0;
+  while (index < left.length && index < right.length && left[index] === right[index]) index += 1;
+  return index;
+}
+
+function looksLikeHeaderlessDiff(marked) {
+  if (marked.length < 2 || !marked.some((info) => info.text.startsWith('+')) || !marked.some((info) => info.text.startsWith('-'))) return false;
+  const additions = marked.filter((info) => info.text.startsWith('+')).map((info) => info.text.slice(1).trim());
+  const removals = marked.filter((info) => info.text.startsWith('-')).map((info) => info.text.slice(1).trim());
+  if (additions.some(looksLikeCodeFragment) || removals.some(looksLikeCodeFragment)) return true;
+  return removals.some((oldLine) => additions.some((newLine) => sharedPrefixLength(oldLine, newLine) >= 3));
+}
 
 /**
  * 按行标记应当剔除的内容：围栏代码块、PEM 密钥块、补丁块、署名尾注、日志和栈帧；
@@ -92,10 +112,7 @@ function stripSuspiciousLines(text) {
   for (const lines of paragraphs.values()) {
     const code = lines.map((info) => isCodeLine(info.text));
     const marked = lines.filter((info) => /^[+-]/.test(info.text));
-    const diffLike = marked.length >= 2
-      && marked.some((info) => info.text.startsWith('+'))
-      && marked.some((info) => info.text.startsWith('-'))
-      && marked.every((info) => !CJK.test(info.text));
+    const diffLike = looksLikeHeaderlessDiff(marked);
     const codeCount = code.filter(Boolean).length;
     if (diffLike || (codeCount && codeCount * 2 >= lines.length)) {
       for (const info of lines) info.drop = true;
@@ -112,11 +129,13 @@ const AUTH_RE = /\b(?:authorization\s*[:=]\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=
 const ASSIGN_RE = /\b([\w.\-]{1,64})(\s*[:=]\s*)(?:"[^"]{1,200}"|'[^']{1,200}'|[^\s,;，；、)）]{1,200})/g;
 const SECRET_TOKEN_RE = /\b(?:eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})/g;
 const QUOTED_PATH_RE = /(["'])(?:[A-Za-z]:[\\/]|\\\\|~?\/)(?:(?!\1).)*\1/g;
-// 路径段里允许的字符：不含空白、分隔符、引号括号和中英文标点——它们在正文里是路径的结束
-const SEGMENT = String.raw`[^\s\\/:*?"<>|,;()\[\]{}\u3000-\u303f\uff00-\uffef]`;
-const WIN_PATH_RE = new RegExp(String.raw`\b[A-Za-z]:[\\/](?:${SEGMENT}*[\\/])*${SEGMENT}*`, 'g');
-const UNC_PATH_RE = new RegExp(String.raw`\\\\${SEGMENT}+(?:\\${SEGMENT}+)+`, 'g');
-const HOME_PATH_RE = new RegExp(String.raw`(?<![\w.:@/~])~\/${SEGMENT}+`, 'g');
+// 路径段允许内部空格，但在路径结束时保留后面的自然语言。
+const PATH_WORD = String.raw`[^\s\\/:*?"<>|,;()\[\]{}\u3000-\u303f\uff00-\uffef]+`;
+const PATH_DIR = String.raw`${PATH_WORD}(?:\s+${PATH_WORD})*`;
+const PATH_FILE = String.raw`${PATH_WORD}(?:\.[A-Za-z0-9]{1,8})?`;
+const WIN_PATH_RE = new RegExp(String.raw`\b[A-Za-z]:[\\/](?:${PATH_DIR}[\\/])+${PATH_FILE}`, 'g');
+const UNC_PATH_RE = new RegExp(String.raw`\\\\(?:${PATH_DIR}\\)+${PATH_FILE}`, 'g');
+const HOME_PATH_RE = new RegExp(String.raw`(?<![\w.:@/~])~\/${PATH_WORD}`, 'g');
 const UNIX_PATH_RE = /(?<![\w.:@/~])\/(?:[\w.\-@+]+\/)*[\w.\-@+]+/g;
 const LONG_TOKEN_RE = /[A-Za-z0-9+/_=-]{24,}/g;
 // 7–40 位的十六进制串（git 哈希、校验和）；纯数字不算，版本号和日期要保留

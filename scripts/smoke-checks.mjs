@@ -1,5 +1,5 @@
 // Electron 冒烟断言，由主进程在 --smoke-test 模式下加载。
-import { clipboard, dialog } from 'electron';
+import { app, clipboard, dialog } from 'electron';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -13,6 +13,11 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function runSmoke({ mainWindow, state, dataDir, getModelRequests }) {
   const smokeErrors = [];
   const outDir = process.env.ADW_SMOKE_DIR || '';
+  const expectedUserData = path.resolve(dataDir, 'userData');
+  const actualUserData = path.resolve(app.getPath('userData'));
+  if (actualUserData.toLowerCase() !== expectedUserData.toLowerCase()) {
+    smokeErrors.push(`冒烟 userData 未隔离：${actualUserData}`);
+  }
   const wc = mainWindow.webContents;
   wc.on('console-message', (event) => {
     const msg = event && event.message;
@@ -572,6 +577,18 @@ export async function runSmoke({ mainWindow, state, dataDir, getModelRequests })
     const exportedText = fs.existsSync(weeklyExport) ? fs.readFileSync(weeklyExport, 'utf8') : '';
     if (exportedText !== expectedWeeklyMarkdown) smokeErrors.push('导出的周报与预期不一致');
 
+    // 日报日期锚点与周报周起点分别保存，切换往返不能把日报跳到周一
+    await wc.executeJavaScript(`window.__adwDebug.loadReport({ type: 'daily', date: '${yesterdayStr}' })`);
+    await waitFor('切到昨天日报', reportReady(`daily:${yesterdayStr}`));
+    await click('[data-report-type="weekly"]');
+    await waitFor('切到昨天所在周报', reportReady(weeklyKey));
+    await click('[data-report-type="daily"]');
+    await waitFor('切回昨天日报', reportReady(`daily:${yesterdayStr}`));
+    const periodRoundTrip = await read(`({ key: document.querySelector('#report-body').dataset.key, date: document.querySelector('#report-date').value })`);
+    if (periodRoundTrip.key !== `daily:${yesterdayStr}` || periodRoundTrip.date !== yesterdayStr) {
+      smokeErrors.push(`日报周报切换丢失日报日期锚点：${JSON.stringify(periodRoundTrip)}`);
+    }
+
     // 重新生成今天的日报：周报仍按原快照显示和导出，并提示这一天的来源有更新
     const weeklyRevisionBefore = state.reportDrafts[weeklyKey].revision;
     const dailyRevisionBefore = state.reportDrafts[dailyKey].revision;
@@ -623,6 +640,53 @@ export async function runSmoke({ mainWindow, state, dataDir, getModelRequests })
     if (!confirmedSummary.includes('2 项完成') || !confirmedSummary.includes('4 项未完成')) {
       smokeErrors.push(`确认后的汇总不符合预期：${confirmedSummary}`);
     }
+
+    // 写盘失败时，普通变更必须回滚、不广播成功状态，移除故障后可以重试
+    await wc.executeJavaScript(`(() => {
+      window.__smokeMutationEvents = [];
+      window.adw.on('adw:data-changed', ({ reason }) => window.__smokeMutationEvents.push(reason));
+      return true;
+    })()`);
+    const failedSavePath = path.join(dataDir, 'data.json.tmp');
+    const beforeFailedSave = {
+      tasks: state.tasks.length,
+      captures: state.captures.length,
+      reviews: JSON.stringify(state.reviews),
+      paused: state.settings.paused,
+      pollIntervalMs: state.settings.pollIntervalMs,
+    };
+    fs.rmSync(failedSavePath, { recursive: true, force: true });
+    fs.mkdirSync(failedSavePath, { recursive: true });
+    let failureResults;
+    try {
+      failureResults = [
+        await invoke('adw:task:add', { title: '写盘失败回滚检查', date: todayStr }),
+        await invoke('adw:capture:add', { text: '写盘失败回滚检查', kind: 'note' }),
+        await invoke('adw:review:confirm', { date: todayStr, decisions: [] }),
+        await invoke('adw:tracker:set-paused', { paused: !beforeFailedSave.paused }),
+        await invoke('adw:settings:update', { patch: { pollIntervalMs: beforeFailedSave.pollIntervalMs === 60000 ? 59999 : beforeFailedSave.pollIntervalMs + 1 } }),
+      ];
+    } finally {
+      fs.rmSync(failedSavePath, { recursive: true, force: true });
+    }
+    const afterFailedSave = {
+      tasks: state.tasks.length,
+      captures: state.captures.length,
+      reviews: JSON.stringify(state.reviews),
+      paused: state.settings.paused,
+      pollIntervalMs: state.settings.pollIntervalMs,
+    };
+    if (failureResults.some((result) => result?.ok !== false || result.code !== 'save-failed')
+      || !isDeepStrictEqual(afterFailedSave, beforeFailedSave)) {
+      smokeErrors.push(`写盘失败没有完整回滚：${JSON.stringify(failureResults)} / ${JSON.stringify(afterFailedSave)}`);
+    }
+    const mutationEvents = await wc.executeJavaScript('window.__smokeMutationEvents || []');
+    if (mutationEvents.some((reason) => ['tasks', 'captures', 'review', 'settings'].includes(reason))) {
+      smokeErrors.push(`写盘失败仍广播成功状态：${JSON.stringify(mutationEvents)}`);
+    }
+    const retryTask = await invoke('adw:task:add', { title: '写盘失败后重试', date: todayStr });
+    if (!retryTask?.ok) smokeErrors.push(`移除故障后无法重试写盘：${JSON.stringify(retryTask)}`);
+    else await invoke('adw:task:delete', { id: retryTask.task.id });
 
     // 验证窗口采集原生模块在 Electron 主进程里可用
     try {

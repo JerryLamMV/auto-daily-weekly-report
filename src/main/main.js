@@ -20,10 +20,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
 const SMOKE = process.argv.includes('--smoke-test');
 
-const dataDir = process.env.ADW_DATA_DIR || path.join(app.getPath('appData'), 'AutoDailyWeekly');
-if (!process.env.ADW_DATA_DIR || process.env.ADW_DATA_DIR === 'default') {
-  app.setPath('userData', dataDir);
-}
+const defaultDataDir = path.join(app.getPath('appData'), 'AutoDailyWeekly');
+const configuredDataDir = process.env.ADW_DATA_DIR;
+const dataDir = configuredDataDir && configuredDataDir !== 'default' ? path.resolve(configuredDataDir) : defaultDataDir;
+if (configuredDataDir && configuredDataDir !== 'default') app.setPath('userData', path.join(dataDir, 'userData'));
+else app.setPath('userData', dataDir);
 app.setAppUserModelId('com.autodailyweekly.app');
 
 const store = new Store(path.join(dataDir, 'data.json'));
@@ -39,6 +40,15 @@ let isQuitting = false;
 let shortcutRegistered = false;
 let persistTimer = null;
 let lastActivityNotify = 0;
+let suppressActivityNotifications = false;
+
+class PersistenceError extends Error {
+  constructor() {
+    super('保存失败，请重试');
+    this.name = 'PersistenceError';
+    this.code = 'save-failed';
+  }
+}
 
 // ---------- 持久化与广播 ----------
 
@@ -49,8 +59,43 @@ function persistNow() {
   }
   try {
     store.save();
+    return { ok: true };
   } catch (err) {
-    console.error('[store] 保存失败：', err.message);
+    console.error('[store] 保存失败：', (err && (err.code || err.name)) || 'Error');
+    throw new PersistenceError();
+  }
+}
+
+function persistQuietly() {
+  try {
+    return persistNow();
+  } catch {
+    return { ok: false, error: '保存失败，请重试', code: 'save-failed' };
+  }
+}
+
+function restoreState(snapshot) {
+  for (const key of Object.keys(state)) delete state[key];
+  Object.assign(state, snapshot);
+}
+
+function commitStateMutation(reason, mutate) {
+  const before = structuredClone(state);
+  const hadPendingPersist = Boolean(persistTimer);
+  try {
+    const result = mutate();
+    if (!result || result.ok === false) {
+      restoreState(before);
+      return result;
+    }
+    persistNow();
+    notifyData(reason);
+    return result;
+  } catch (err) {
+    restoreState(before);
+    if (hadPendingPersist) schedulePersist();
+    if (err && err.code === 'save-failed') return { ok: false, error: '保存失败，请重试', code: 'save-failed' };
+    throw err;
   }
 }
 
@@ -58,7 +103,7 @@ function schedulePersist() {
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    persistNow();
+    persistQuietly();
   }, 800);
 }
 
@@ -158,6 +203,7 @@ async function prepareReportPatch(patch) {
 }
 
 function settingsFailure(err) {
+  if (err && err.code === 'save-failed') return { ok: false, error: '保存失败，请重试', code: 'save-failed' };
   if (err && (err instanceof SettingsError || err.name === 'GitError')) return { ok: false, error: err.message, code: err.code };
   console.error('[settings] 保存失败：', (err && err.name) || 'Error');
   return { ok: false, error: '设置保存失败' };
@@ -189,6 +235,15 @@ async function applySettingsNow(patch, pauseVersion) {
     return settingsFailure(err);
   }
 
+  const hadPendingPersist = Boolean(persistTimer);
+  try {
+    persistNow();
+  } catch (err) {
+    state.settings = before;
+    if (hadPendingPersist) schedulePersist();
+    return settingsFailure(err);
+  }
+
   if (state.settings.paused !== before.paused) {
     if (state.settings.paused) flushTracker();
     updateTray();
@@ -203,19 +258,35 @@ async function applySettingsNow(patch, pauseVersion) {
 
 function setPaused(paused) {
   if (Boolean(state.settings.paused) === paused) return { ok: true, paused };
+  const pauseVersionBefore = trackerPauseVersion;
   trackerPauseVersion += 1;
-  state.settings.paused = paused;
-  if (paused) flushTracker();
-  persistNow();
-  updateTray();
-  notifyTracker();
-  notifyData('settings');
-  return { ok: true, paused };
+  const trackerBefore = structuredClone(tracker.current);
+  const result = commitStateMutation('settings', () => {
+    state.settings.paused = paused;
+    if (paused) {
+      suppressActivityNotifications = true;
+      try {
+        flushTracker();
+      } finally {
+        suppressActivityNotifications = false;
+      }
+    }
+    return { ok: true, paused };
+  });
+  if (!result.ok) {
+    trackerPauseVersion = pauseVersionBefore;
+    tracker.current = trackerBefore;
+  }
+  if (result.ok) {
+    updateTray();
+    notifyTracker();
+  }
+  return result;
 }
 
 // ---------- 报告草稿 ----------
 
-// persistNow 会吞掉写失败，报告写入要把结果交给调用方：先放进内存再保存，失败就还原并抛固定错误；
+// 报告写入要把结果交给调用方：先放进内存再保存，失败就还原并抛固定错误；
 // 成功后才通知渲染层
 const writeReportDraft = createDraftWriter({
   getState: () => state,
@@ -250,8 +321,10 @@ function handleSegments(segments) {
   let changed = false;
   for (const seg of segments) changed = appendActivity(state, seg) || changed;
   if (changed) {
-    schedulePersist();
-    notifyData('activity');
+    if (!suppressActivityNotifications) {
+      schedulePersist();
+      notifyData('activity');
+    }
   }
 }
 
@@ -437,7 +510,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
 
     registerIpc({
       getState: () => state,
-      persist: persistNow,
+      commitMutation: commitStateMutation,
       notifyData,
       applySettings,
       setPaused,
@@ -476,16 +549,16 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
 
     powerMonitor.on('suspend', () => {
       flushTracker();
-      persistNow();
+      persistQuietly();
     });
     powerMonitor.on('lock-screen', () => {
       flushTracker();
-      persistNow();
+      persistQuietly();
     });
     powerMonitor.on('shutdown', () => {
       isQuitting = true;
       flushTracker();
-      persistNow();
+      persistQuietly();
     });
   });
 
@@ -501,7 +574,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
     } catch {
       /* ignore */
     }
-    persistNow();
+    persistQuietly();
     globalShortcut.unregisterAll();
   });
 }
