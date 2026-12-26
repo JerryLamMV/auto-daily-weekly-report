@@ -215,76 +215,359 @@
     }
   };
 
-  ADW.renderReportView = function ({ draft, sources, dirty, loading, editorText, reportType }) {
-    for (const btn of ADW.$$('[data-report-type]')) {
-      btn.classList.toggle('active', btn.dataset.reportType === reportType);
+  // ---------- 报告工作台 ----------
+
+  // 规则回退的原因：只有这些固定短句，不含服务端原文
+  const FALLBACK_REASONS = {
+    disabled: '未启用大模型总结',
+    'invalid-config': '接口地址或模型名没有配置好',
+    'no-key': '没有可用的 API Key',
+    'no-shareable-input': '清理后没有可发送的素材',
+    network: '网络错误',
+    timeout: '超时',
+    'bad-output': '模型输出无法使用',
+  };
+  const fallbackText = (reason) => (/^http-\d+$/.test(String(reason)) ? `服务返回 HTTP ${String(reason).slice(5)}` : FALLBACK_REASONS[reason] || '原因未知');
+  const CHANGE_TEXT = {
+    commits: '提交有变化',
+    unknown: '现在读取失败，无法确认变更',
+    recovered: '生成时读取失败，现在可以读取了',
+    'repo-removed': '仓库已从设置里移除，无法确认变更',
+    'repo-added': '新加入的仓库，这一天的提交还没有进草稿，重新生成后才会包含',
+    'daily-revision': '日报已变化（新增、删除或修改）',
+    'daily-outdated': '本地提交比这一天的日报新，请先核对或重新生成日报',
+  };
+  const usableDraft = (draft) => Boolean(draft) && typeof draft.revision === 'string';
+  const commitKey = (source) => `${source.repoId}\n${source.commitId}`;
+  const clockOf = (ts) => (Number.isFinite(ts) ? ADW.fmtClock(ts) : '--:--');
+  const repoName = (draft, repoId) => ((draft.repos || []).find((repo) => repo.id === repoId) || {}).name || repoId;
+  const changeLine = (draft) => (change) => {
+    const day = change.until ? `${change.date.slice(5)} 至 ${change.until.slice(5)}` : change.date.slice(5);
+    const parts = [day];
+    if (change.repoId) parts.push(change.name || repoName(draft, change.repoId));
+    parts.push(CHANGE_TEXT[change.kind] || '来源有变化');
+    if (change.kind === 'repo-added') parts.push(`（${change.added} 个提交）`);
+    else if (change.added || change.removed) parts.push(`（新增 ${change.added || 0} 个，移除 ${change.removed || 0} 个）`);
+    return parts.join(' ');
+  };
+  // 引用了这个来源的条目入口（按编辑中的副本算）
+  const refEntries = (indexes, items) => indexes.map((index) => {
+    const item = items[index];
+    return item ? `<button type="button" class="ref-entry" data-action="focus-item" data-index="${index}" title="定位到这条内容">↳ ${esc(ADW.truncate(item.text || '（空条目）', 40))}</button>` : '';
+  }).join('');
+  // 一条提交：时间、短哈希、标题，以及发送给模型时用到的片段。cls 在右栏顶层取 source-commit，嵌在别的行里时取 source-line
+  const commitLine = (commit, cls = 'source-line') => `<div class="${cls}" data-hash="${esc(commit.hash)}">
+      <span class="source-time">${esc(clockOf(commit.authoredAt))}</span> <code>${esc(commit.shortHash)}</code> <span class="source-subject">${esc(commit.subject)}</span>
+      ${commit.evidenceExcerpt ? `<div class="source-excerpt muted small">${esc(commit.evidenceExcerpt)}</div>` : ''}
+    </div>`;
+
+  // 条目左栏里的一行来源：日报展开到提交；周报先到那一天的日报条目，再列它的提交
+  function itemSourceLine(source, draft) {
+    if (draft.type === 'daily') {
+      const commit = (draft.commits || []).find((entry) => entry.id === source.commitId && entry.repoId === source.repoId);
+      return commit ? `<li>${commitLine(commit)}</li>` : '<li class="muted">来源在快照里找不到</li>';
+    }
+    const day = (draft.days || []).find((entry) => entry.date === source.date);
+    const dailyItem = day && (day.dailyItems || []).find((entry) => entry.id === source.itemId);
+    if (!dailyItem) return '<li class="muted">来源在快照里找不到</li>';
+    const commits = (dailyItem.sources || [])
+      .map((entry) => (day.commits || []).find((commit) => commit.id === entry.commitId && commit.repoId === entry.repoId))
+      .filter(Boolean);
+    return `<li><span class="source-time">${esc(source.date.slice(5))}</span> 日报条目：<span class="source-subject">${esc(dailyItem.text)}</span>
+      ${commits.length ? `<ul class="source-nested">${commits.map((commit) => `<li>${commitLine(commit)}</li>`).join('')}</ul>` : ''}</li>`;
+  }
+
+  function reportItemRow({ item, index }, draft) {
+    const manual = item.origin === 'manual';
+    const fresh = !item.id;
+    const originTag = manual
+      ? '<span class="tag item-origin">手动添加 · 无提交来源</span>'
+      : item.origin === 'llm'
+        ? '<span class="tag warn item-origin">待核实</span>'
+        : '<span class="tag item-origin">规则整理</span>';
+    const count = (item.sources || []).length;
+    const sources = manual ? '' : (item.sources || []).map((source) => itemSourceLine(source, draft)).join('');
+    return `<div class="report-item${manual ? ' is-manual' : ''}${fresh ? ' is-new' : ''}" data-item-id="${esc(item.id || '')}" data-index="${index}">
+      <div class="report-item-row">
+        <input type="text" class="report-item-text" maxlength="200" value="${esc(item.text)}" aria-label="条目文字" title="${esc(item.text)}"${fresh ? ' placeholder="写一条没有提交来源的工作…"' : ''} />
+        ${originTag}
+        ${count ? `<button type="button" class="btn ghost small item-sources-toggle" data-action="toggle-sources" aria-expanded="false">${count} 个${draft.type === 'weekly' ? '日报条目' : '提交'} ▾</button>` : ''}
+        <button type="button" class="icon-btn" data-action="remove-item" title="删除条目">✕</button>
+      </div>
+      <div class="report-item-sources" data-role="sources" hidden><ul class="item-source-list">${sources}</ul></div>
+    </div>`;
+  }
+
+  function setSourcesOpen(row, open) {
+    const panel = row.querySelector('[data-role="sources"]');
+    const toggle = row.querySelector('[data-action="toggle-sources"]');
+    if (!panel || !toggle) return;
+    panel.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = `${toggle.textContent.replace(/\s*[▾▴]$/, '')} ${open ? '▴' : '▾'}`;
+  }
+
+  // 展开了来源的条目按 ID 记住，重画左栏后恢复
+  const expandedItems = new Set();
+  ADW.toggleReportItemSources = function (row, open = null) {
+    const panel = row && row.querySelector('[data-role="sources"]');
+    if (!panel) return;
+    const next = open === null ? panel.hidden : open;
+    setSourcesOpen(row, next);
+    if (row.dataset.itemId) {
+      if (next) expandedItems.add(row.dataset.itemId);
+      else expandedItems.delete(row.dataset.itemId);
+    }
+  };
+
+  ADW.renderReportItems = function ({ draft, items = [], loading }) {
+    const host = ADW.$('#report-items');
+    if (!usableDraft(draft)) {
+      const reason = draft ? draft.emptyReason : '';
+      host.innerHTML = reason === 'no-repos'
+        ? '<div class="empty">先在设置里添加要统计的 git 仓库。<div class="report-empty-action"><button type="button" class="btn ghost" data-action="go-settings">去设置</button></div></div>'
+        : reason === 'future'
+          ? '<div class="empty">这一期还没有到来，暂时没有内容。</div>'
+          : loading
+            ? '<div class="empty">正在生成草稿…</div>'
+            : '<div class="empty">草稿没有载入，请重新打开这一期。</div>';
+      return;
+    }
+    const daily = draft.type === 'daily';
+    const indexed = items.map((item, index) => ({ item, index }));
+    // 条目按项目分组，项目顺序沿用快照；不属于任何已知项目的条目归到「其他」
+    const repos = [...(draft.repos || [])];
+    const groups = repos.map((repo) => ({ repo, entries: indexed.filter((entry) => entry.item.repoId === repo.id) }));
+    const rest = indexed.filter((entry) => !repos.some((repo) => repo.id === entry.item.repoId));
+    if (rest.length) groups.push({ repo: { id: '', name: '其他' }, entries: rest });
+    host.innerHTML = groups.map(({ repo, entries }) => {
+      const commits = daily ? (draft.commits || []).filter((commit) => commit.repoId === repo.id).length : 0;
+      const head = `<div class="report-group-head">
+          <span class="report-group-name">${esc(repo.name)}</span>
+          ${daily ? `<span class="muted small">· ${commits} 个提交</span>` : ''}
+          ${repo.error ? `<span class="tag warn">读取失败：${esc((repo.error && repo.error.message) || '')}</span>` : ''}
+          ${entries.length ? '' : '<span class="muted small">· 暂无条目</span>'}
+        </div>`;
+      const rows = entries.map((entry) => reportItemRow(entry, draft)).join('');
+      const add = `<button type="button" class="btn ghost small report-add-item" data-action="add-item" data-repo-id="${esc(repo.id)}">＋ 手动添加条目</button>`;
+      return `<section class="report-group" data-repo-id="${esc(repo.id)}">${head}<div class="report-group-items">${rows}</div>${add}</section>`;
+    }).join('') || '<div class="empty">这一期没有可用的项目。</div>';
+    for (const row of ADW.$$('#report-items .report-item')) ADW.toggleReportItemSources(row, expandedItems.has(row.dataset.itemId));
+  };
+
+  ADW.renderReportHeadline = function ({ draft, changes = [], notes = [] }) {
+    const headline = ADW.$('#report-headline');
+    const box = ADW.$('#report-notice');
+    if (!usableDraft(draft)) {
+      headline.textContent = '';
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    const daily = draft.type === 'daily';
+    const notice = draft.notice || {};
+    const input = daily ? (draft.commits || []).length : notice.inputDailyItems || 0;
+    const dropped = (notice.droppedNoSource || 0) + (notice.droppedInvalidRef || 0);
+    headline.textContent = draft.generatedBy === 'llm'
+      ? `由 ${draft.model} 总结 · ${input} ${daily ? '个提交' : '条日报条目'} → ${draft.items.length} 条${dropped ? ` · 剔除 ${dropped} 条指不到真实来源的内容` : ''}`
+      : draft.generatedBy === 'rules'
+        ? `按本地规则整理 · ${input} ${daily ? '个提交' : '条日报条目'} → ${draft.items.length} 条`
+        : '没有可整理的提交';
+
+    const lines = [];
+    if (draft.generatedBy === 'rules' && draft.fallbackReason) {
+      lines.push({ tone: 'warn', text: `未能使用模型（原因：${fallbackText(draft.fallbackReason)}），以下为${daily ? '按规则整理的提交标题' : '按规则汇总的日报条目'}。` });
+    }
+    const missing = (notice.missingRepoIds || []).map((id) => repoName(draft, id));
+    if (missing.length) lines.push({ tone: 'warn', text: `以下项目没有拿到模型结果，请手动补充或重新生成：${missing.join('、')}` });
+    if (dropped) lines.push({ tone: '', text: `剔除了 ${dropped} 条指不到真实提交的内容，没有写入草稿。` });
+    const unfed = daily ? notice.unfedCommits || 0 : notice.unfedDailyItems || 0;
+    if (unfed) lines.push({ tone: '', text: `有 ${unfed} ${daily ? '个提交' : '条日报条目'}没有发送给模型（超出单次上限或清理后为空），右侧来源里仍能看到。` });
+    if (notice.droppedOverLimit) lines.push({ tone: '', text: `有 ${notice.droppedOverLimit} 条内容因相似合并或超出条数上限没有单独列出。` });
+    for (const note of notes) lines.push(note);
+    if (changes.length) {
+      lines.push({ tone: 'warn', title: '来源有更新（已保存的草稿和审核状态不变；需要时请重新生成）', list: changes.map(changeLine(draft)) });
+    }
+    box.hidden = !lines.length;
+    box.innerHTML = lines.map((line) => `<div class="report-notice-line${line.tone === 'warn' ? ' is-warn' : ''}">
+        ${line.title ? `<div>${esc(line.title)}</div>` : ''}${line.text ? `<div>${esc(line.text)}</div>` : ''}
+        ${line.list ? `<ul>${line.list.map((entry) => `<li>${esc(entry)}</li>`).join('')}</ul>` : ''}
+      </div>`).join('');
+  };
+
+  ADW.renderReportSources = function ({ draft, items = [] }) {
+    const host = ADW.$('#report-sources');
+    if (!usableDraft(draft)) {
+      const reason = draft ? draft.emptyReason : '';
+      host.innerHTML = reason === 'no-repos'
+        ? '<div class="empty">还没有配置仓库。</div>'
+        : reason === 'future'
+          ? '<div class="empty">这一期还没有到来。</div>'
+          : '<div class="empty">正在汇总来源…</div>';
+      return;
+    }
+    if (draft.type === 'daily') {
+      // 反向索引：提交 → 引用它的条目；删掉最后一条引用才显示「未被引用」
+      const refs = new Map();
+      items.forEach((item, index) => {
+        for (const source of item.sources || []) {
+          if (!refs.has(commitKey(source))) refs.set(commitKey(source), []);
+          refs.get(commitKey(source)).push(index);
+        }
+      });
+      host.innerHTML = (draft.repos || []).map((repo) => {
+        const commits = (draft.commits || []).filter((commit) => commit.repoId === repo.id);
+        const rows = commits.map((commit) => {
+          const refIndexes = refs.get(commitKey({ repoId: repo.id, commitId: commit.id })) || [];
+          const referenced = refIndexes.length > 0;
+          return `<div class="source-commit ${referenced ? 'is-referenced' : 'is-unreferenced'}" data-hash="${esc(commit.hash)}">
+              <span class="source-mark" title="${referenced ? '已被条目引用' : '未被引用'}">${referenced ? '✓' : '○'}</span>
+              <div class="source-commit-main">${commitLine(commit)}${referenced ? '' : '<span class="muted small">未被引用</span>'}${refEntries(refIndexes, items)}</div>
+            </div>`;
+        }).join('');
+        const unused = commits.filter((commit) => !(refs.get(commitKey({ repoId: repo.id, commitId: commit.id })) || []).length).length;
+        return `<section class="source-repo">
+            <h4>${esc(repo.name)}${commits.length ? `<span class="muted small"> · ${commits.length} 个提交${unused ? `，${unused} 个未被引用` : ''}</span>` : ''}</h4>
+            ${repo.error ? `<div class="tag warn">读取失败：${esc((repo.error && repo.error.message) || '')}</div>` : ''}
+            ${rows || `<div class="muted small source-empty">${repo.error ? '无法读取这一天的提交' : '当天没有提交'}</div>`}
+          </section>`;
+      }).join('');
+      return;
     }
 
+    // 周报：按天显示生成时的日报状态和来源快照
+    const dayRefs = new Map();
+    items.forEach((item, index) => {
+      for (const source of item.sources || []) {
+        const key = `${source.repoId}\n${source.date}\n${source.itemId}`;
+        if (!dayRefs.has(key)) dayRefs.set(key, []);
+        dayRefs.get(key).push(index);
+      }
+    });
+    const today = ADW.localToday();
+    host.innerHTML = (draft.days || []).map((day) => {
+      const states = day.collection || [];
+      const failed = states.filter((entry) => entry.status === 'error').map((entry) => repoName(draft, entry.repoId));
+      const commits = day.commits || [];
+      const label = day.date > today
+        ? '尚未到来'
+        : states.length && states.every((entry) => entry.status === 'error')
+          ? '读取失败'
+          : day.dailyRevision
+            ? `日报 · ${day.generatedBy === 'llm' ? '模型总结' : '规则'}`
+            : commits.length
+              ? '有提交，但没有生成日报'
+              : '没有提交';
+      const dailyItems = (day.dailyItems || []).map((entry) => {
+        const refIndexes = dayRefs.get(`${entry.repoId}\n${day.date}\n${entry.id}`) || [];
+        const nested = (entry.sources || [])
+          .map((source) => commits.find((commit) => commit.id === source.commitId && commit.repoId === source.repoId))
+          .filter(Boolean)
+          .map((commit) => `<li>${commitLine(commit, 'source-commit')}</li>`)
+          .join('');
+        const origin = entry.origin === 'manual' ? '<span class="tag">手动添加 · 无提交来源</span>' : entry.origin === 'llm' ? '<span class="tag warn">待核实</span>' : '';
+        return `<div class="source-daily-item">
+            <div class="source-daily-text">${esc(entry.text)} ${origin}</div>
+            ${refEntries(refIndexes, items)}
+            ${nested ? `<ul class="source-nested">${nested}</ul>` : ''}
+          </div>`;
+      }).join('');
+      const used = new Set((day.dailyItems || []).flatMap((entry) => (entry.sources || []).map((source) => source.commitId)));
+      const loose = commits.filter((commit) => !used.has(commit.id));
+      return `<section class="source-day" data-date="${esc(day.date)}">
+          <div class="source-day-head"><b>${esc(day.date.slice(5))}</b><span class="muted small">${esc(label)}</span>${failed.length ? `<span class="tag warn">${esc(failed.join('、'))} 读取失败，无法确认</span>` : ''}</div>
+          ${dailyItems}
+          ${loose.length ? `<div class="source-loose">${loose.map((commit) => `${commitLine(commit, 'source-commit')}<span class="muted small">未被日报引用</span>`).join('')}</div>` : ''}
+          ${!dailyItems && !loose.length && day.dailyRevision ? '<div class="muted small source-empty">这一天的日报里没有能追到提交的条目</div>' : ''}
+        </section>`;
+    }).join('');
+  };
+
+  // 状态胶囊、按钮、说明和右栏：输入文字时也会调用，不碰左栏的输入框
+  ADW.renderReportStatus = function ({ draft, items = [], changes = [], notes = [], dirty, loading, progress, reportType }) {
+    for (const btn of ADW.$$('[data-report-type]')) btn.classList.toggle('active', btn.dataset.reportType === reportType);
+
+    const usable = usableDraft(draft);
+    const reviewed = Boolean(draft && draft.reviewedAt);
     const pill = ADW.$('#report-status');
-    if (draft && draft.reviewedAt) {
+    if (usable && reviewed) {
       pill.textContent = dirty ? '已审核 · 有未保存修改' : `已审核 · ${ADW.fmtClock(draft.reviewedAt)}`;
       pill.className = `pill ${dirty ? 'pill-draft' : 'pill-confirmed'}`;
     } else {
-      pill.textContent = '草稿 · 待审核';
+      pill.textContent = loading ? '生成中…' : '草稿 · 待审核';
       pill.className = 'pill pill-draft';
     }
     ADW.$('#report-dirty-badge').hidden = !dirty;
+    ADW.$('#report-period-label').textContent = draft
+      ? (reportType === 'weekly' ? `周期：${draft.periodStart} 至 ${draft.periodEnd}` : `日期：${draft.periodStart}`)
+      : '';
+    ADW.$('#report-meta').textContent = usable
+      ? `更新于 ${ADW.fmtClock(draft.updatedAt ?? draft.generatedAt)} · ${draft.edited ? '手动修改已保存' : '生成后未修改'}`
+      : '';
 
+    // §7.6：有未保存修改时不能标记审核、复制、导出；空草稿不能标记审核；只有已审核的已保存版本才能输出
+    const empty = !items.length;
+    const lockOutput = !usable || Boolean(loading) || dirty || !reviewed;
+    ADW.$('#btn-regen-report').disabled = Boolean(loading) || !usable;
+    ADW.$('#btn-save-report').disabled = !usable || Boolean(loading) || !dirty;
+    ADW.$('#btn-review-report').disabled = !usable || Boolean(loading) || dirty || (!reviewed && empty);
+    ADW.$('#btn-copy-report').disabled = lockOutput;
+    ADW.$('#btn-export-report').disabled = lockOutput;
     const reviewBtn = ADW.$('#btn-review-report');
-    reviewBtn.textContent = draft && draft.reviewedAt ? '取消审核标记' : '标记已审核';
-    reviewBtn.className = `btn ${draft && draft.reviewedAt ? 'ghost' : 'primary'}`;
-    reviewBtn.disabled = !draft || loading;
-    ADW.$('#btn-save-report').disabled = !draft || loading;
-    ADW.$('#btn-regen-report').disabled = !draft || loading;
+    reviewBtn.textContent = reviewed ? '取消审核标记' : '标记已审核';
+    reviewBtn.className = `btn ${reviewed ? 'ghost' : 'primary'}`;
+    reviewBtn.title = dirty ? '有未保存修改：请先保存' : (!reviewed && empty) ? '空草稿不能标记为已审核' : '';
+    const outputTitle = reviewed ? (dirty ? '有未保存修改，不能输出' : '') : '先保存并标记为已审核，才能输出';
+    ADW.$('#btn-copy-report').title = outputTitle;
+    ADW.$('#btn-export-report').title = outputTitle;
 
-    const editor = ADW.$('#report-editor');
-    if (editor.value !== editorText) editor.value = editorText || '';
+    ADW.renderReportHeadline({ draft, changes, notes });
+    ADW.renderReportSources({ draft, items });
 
-    if (!draft) {
-      ADW.$('#report-meta').textContent = loading ? '正在生成草稿…' : '';
-      ADW.$('#report-period-label').textContent = '';
-      ADW.$('#report-sources').innerHTML = '<div class="empty">正在汇总本期工作素材…</div>';
-      return;
-    }
+    const progressEl = ADW.$('#report-progress');
+    progressEl.hidden = !progress;
+    progressEl.textContent = progress || '';
+    const body = ADW.$('#report-body');
+    body.dataset.key = draft ? draft.key : '';
+    body.dataset.ready = loading ? '0' : '1';
+  };
 
-    ADW.$('#report-period-label').textContent = draft.type === 'weekly'
-      ? `周期：${draft.periodStart} 至 ${draft.periodEnd}`
-      : `日期：${draft.periodStart}`;
-    ADW.$('#report-meta').textContent = `更新于 ${ADW.fmtClock(draft.updatedAt)} · ${draft.edited ? '手动修改已保存' : '规则自动生成'}`;
+  // 左栏的结构（这一期、版本、条目和来源）没变就不重画：后台刷新不打断输入焦点和光标
+  let itemsSignature = '';
+  ADW.renderReportView = function (props) {
+    ADW.renderReportStatus(props);
+    const items = props.items || [];
+    const signature = JSON.stringify([
+      props.draft ? props.draft.key : '', props.draft ? props.draft.revision : null, props.draft ? props.draft.emptyReason : '', Boolean(props.loading),
+      items.map((item) => [item.id, item.repoId, item.origin, item.sources]),
+    ]);
+    if (signature === itemsSignature) return;
+    itemsSignature = signature;
+    ADW.renderReportItems(props);
+  };
 
-    if (!sources) {
-      ADW.$('#report-sources').innerHTML = '';
-      return;
-    }
-    const isWeekly = draft.type === 'weekly';
-    const reviewLine = isWeekly
-      ? `本周已汇总 ${sources.elapsedDays} 天（含今天），完成收工核对 ${sources.reviewedDays} 天`
-      : `收工核对：${sources.reviewedDays ? '已核对' : '未核对（草稿使用当前任务状态）'}`;
+  // 服务商预置：只是地址和推荐模型的快捷填入，都能改。地址按各家官方文档核对（2026-12-26）。
+  const AI_PROVIDERS = Object.freeze([
+    { id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.4' },
+    { id: 'moonshot', name: 'Moonshot Kimi', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.1-pro' },
+    { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
+    { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    { id: 'ollama', name: 'Ollama（本机）', baseUrl: 'http://127.0.0.1:11434/v1', model: 'gpt-oss:20b' },
+    { id: 'custom', name: '自定义', baseUrl: '', model: '' },
+  ]);
+  ADW.AI_PROVIDERS = AI_PROVIDERS;
+  // 地址与某个预置一致（忽略尾斜杠）就是那个预置，否则是自定义
+  ADW.providerIdFor = (baseUrl) => (AI_PROVIDERS.find((p) => p.baseUrl && p.baseUrl === String(baseUrl || '').trim().replace(/\/+$/, '')) || AI_PROVIDERS[AI_PROVIDERS.length - 1]).id;
 
-    const capturesHTML = sources.captures.length
-      ? sources.captures.map((c) => `<div class="source-capture">
-          <div class="muted small">${esc(c.date.slice(5))} ${esc(c.clock)}
-            ${c.kind === 'done' ? '<span class="tag ok">完成结果</span>' : '<span class="tag">进展</span>'}
-            ${c.taskTitle ? `<span class="tag primary">${esc(ADW.truncate(c.taskTitle, 14))}</span>` : '<span class="tag warn">未关联任务</span>'}
-          </div>
-          <div class="source-capture-text">${esc(c.text)}</div>
+  ADW.renderRepoList = function (repos) {
+    ADW.$('#repo-list').innerHTML = repos.length
+      ? repos.map((repo, index) => `
+        <div class="repo-row" data-repo-index="${index}">
+          <input type="text" class="repo-name" data-repo-field="name" maxlength="40" value="${esc(repo.name)}" aria-label="项目名" />
+          <span class="repo-path muted small" title="${esc(repo.path)}">${esc(repo.path)}</span>
+          <button type="button" class="btn ghost small" data-action="remove-repo" data-index="${index}">删除</button>
         </div>`).join('')
-      : '<div class="muted small source-empty">本期没有手动补记；可用 Ctrl+Shift+J 补记关键成果。</div>';
-
-    const activitiesHTML = sources.topActivities.length
-      ? sources.topActivities.map((a) => `<div class="source-activity">
-          <span class="source-activity-title" title="${esc(a.title)}">${esc(a.title)}</span>
-          <span class="muted small">${esc(a.app)} · ${esc(ADW.fmtDur(a.sec))}</span>
-        </div>`).join('')
-      : '<div class="muted small source-empty">本期没有可展示的窗口活动汇总。</div>';
-
-    ADW.$('#report-sources').innerHTML = `
-      <div class="source-summary">${esc(reviewLine)}</div>
-      <p class="muted small">窗口活动按窗口标题聚合，只作核对线索；未关联任务的补记与高时长未匹配活动会尝试写入「其他工作」，请审核删减。</p>
-      <h4>手动补记（${sources.captures.length}）</h4>
-      <div class="source-list">${capturesHTML}</div>
-      <h4>主要窗口活动（总记录 ${esc(ADW.fmtDur(sources.totalActivitySec))}）</h4>
-      <div class="source-list">${activitiesHTML}</div>`;
+      : '<div class="empty">还没有配置仓库。添加后，日报和周报草稿会统计这些仓库的提交。</div>';
   };
 
   ADW.fillSettings = function (settings, info) {
@@ -298,24 +581,68 @@
     ADW.$('#set-shortcut-hint').textContent = info && info.shortcutRegistered
       ? `快捷键已生效：${settings.quickCaptureShortcut}（按下打开快速补记）`
       : `快捷键当前未生效（可能被其他程序占用），可以更换后保存。`;
+
+    ADW.renderRepoList(settings.reportRepos || []);
+    ADW.$('#set-report-authors').value = (settings.reportAuthors || []).join('\n');
+
+    const ai = settings.ai || {};
+    ADW.$('#set-ai-mode').checked = ai.mode === 'llm';
+    const provider = ADW.$('#set-ai-provider');
+    provider.innerHTML = AI_PROVIDERS.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    provider.value = ADW.providerIdFor(ai.baseUrl);
+    ADW.$('#set-ai-base-url').value = ai.baseUrl || '';
+    ADW.$('#set-ai-model').value = ai.model || '';
+    ADW.$('#set-ai-timeout').value = String(Math.round((ai.timeoutMs || 60000) / 1000));
+    ADW.$('#ai-test-result').textContent = '';
+    // 已保存的 Key 不回填，密码框永远是空的，只显示掩码
+    ADW.$('#set-ai-key').value = '';
+    ADW.updateAiKeyHint({ savedAi: ai, clearKey: false });
+
     ADW.$('#settings-info').textContent = info
-      ? `数据位置：${info.dataDir} · 版本 ${info.version} · 状态建议：本地规则（不联网）`
+      ? `数据位置：${info.dataDir} · 版本 ${info.version} · 状态建议：本地规则（不联网） · 报告总结：${ai.mode === 'llm' ? '大模型' : '本地规则（不联网）'}`
       : '';
   };
 
-  ADW.collectSettings = function () {
+  // Key 输入框下方的提示：清除待保存 / 输入了新 Key / 改了地址（原 Key 不沿用）；顺带同步服务商下拉
+  ADW.updateAiKeyHint = function ({ savedAi, clearKey }) {
+    const baseUrl = ADW.$('#set-ai-base-url').value.trim().replace(/\/+$/, '');
+    const typed = ADW.$('#set-ai-key').value.trim();
+    ADW.$('#set-ai-provider').value = ADW.providerIdFor(baseUrl);
+    ADW.$('#btn-clear-ai-key').hidden = !savedAi.apiKeySet || Boolean(clearKey) || Boolean(typed);
+    const hint = ADW.$('#set-ai-key-hint');
+    if (clearKey) hint.textContent = '保存后将清除已保存的 Key';
+    else if (typed) hint.textContent = '保存后绑定到当前的接口地址';
+    else if (savedAi.apiKeySet && baseUrl !== savedAi.baseUrl) hint.textContent = '接口地址已更改：原来的 Key 不会沿用到新地址，请重新输入并保存';
+    else hint.textContent = savedAi.apiKeySet ? `已设置（${savedAi.apiKeyHint}）。留空则沿用` : '尚未设置';
+  };
+
+  // repos 是设置页的仓库工作副本（app.js 维护），clearKey 表示用户点了「清除已保存的 Key」
+  ADW.collectSettings = function ({ repos = [], clearKey = false } = {}) {
     const lines = (sel) => ADW.$(sel).value.split('\n').map((s) => s.trim()).filter(Boolean);
     const idleMin = Number(ADW.$('#set-idle').value);
     const retention = Number(ADW.$('#set-retention').value);
+    const timeoutSec = Number(ADW.$('#set-ai-timeout').value);
+    const key = ADW.$('#set-ai-key').value.trim();
     const patch = {
       quickCaptureShortcut: ADW.$('#set-shortcut').value.trim(),
       openAtLogin: ADW.$('#set-open-at-login').checked,
       paused: ADW.$('#set-paused').checked,
       excludedApps: lines('#set-excluded-apps'),
       excludedTitleKeywords: lines('#set-excluded-keywords'),
+      reportRepos: repos.map((repo) => ({ id: repo.id, name: repo.name, path: repo.path })),
+      reportAuthors: lines('#set-report-authors'),
+      ai: {
+        mode: ADW.$('#set-ai-mode').checked ? 'llm' : 'rules',
+        baseUrl: ADW.$('#set-ai-base-url').value.trim(),
+        model: ADW.$('#set-ai-model').value.trim(),
+      },
     };
     if (Number.isFinite(idleMin) && idleMin > 0) patch.idleThresholdSec = Math.round(idleMin * 60);
     if (Number.isFinite(retention) && retention > 0) patch.retentionDays = Math.round(retention);
+    if (Number.isFinite(timeoutSec) && timeoutSec > 0) patch.ai.timeoutMs = Math.round(timeoutSec * 1000);
+    // Key 有三种状态：没碰过就不发（沿用已保存的），点「清除」发空字符串，输入了新值才发出去
+    if (clearKey) patch.ai.apiKey = '';
+    else if (key) patch.ai.apiKey = key;
     return patch;
   };
 

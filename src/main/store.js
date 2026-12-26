@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { defaultAi, normalizeAi, normalizeReportAuthors, normalizeReportRepos } from './logic/report-settings.js';
 
 export const STATUSES = ['not_started', 'in_progress', 'done', 'blocked', 'cancelled'];
 
@@ -31,7 +32,9 @@ export function defaultSettings() {
     quickCaptureShortcut: 'CommandOrControl+Shift+J',
     openAtLogin: false,
     retentionDays: 30,
-    ai: { mode: 'rules' },
+    ai: defaultAi(),
+    reportRepos: [],
+    reportAuthors: [],
   };
 }
 
@@ -52,7 +55,11 @@ function normalizeState(data) {
   const base = defaultState();
   if (!data || typeof data !== 'object') return base;
   const settings = { ...base.settings, ...(data.settings || {}) };
-  settings.ai = { ...base.settings.ai, ...((data.settings && data.settings.ai) || {}) };
+  const stored = data.settings && typeof data.settings === 'object' ? data.settings : {};
+  // 报告设置各自规范化；没有 items 的旧报告草稿原样保留，由读取入口视作缺失
+  settings.ai = normalizeAi(stored.ai);
+  settings.reportRepos = normalizeReportRepos(stored.reportRepos);
+  settings.reportAuthors = normalizeReportAuthors(stored.reportAuthors);
   if (!Array.isArray(settings.excludedApps)) settings.excludedApps = base.settings.excludedApps;
   if (!Array.isArray(settings.excludedTitleKeywords)) settings.excludedTitleKeywords = [];
   const num = (v, fallback, min, max) => {
@@ -93,7 +100,8 @@ export class Store {
       this.state = normalizeState(JSON.parse(raw));
     } catch (err) {
       if (err && err.code !== 'ENOENT') {
-        console.error('[store] 读取数据失败，使用空数据启动：', err.message);
+        // 不输出 err.message：JSON 解析失败的 message 会带上数据文件里的原文
+        console.error(`[store] 读取数据失败，使用空数据启动（${(err.code || err.name) ?? '未知错误'}）`);
       }
       this.state = defaultState();
     }

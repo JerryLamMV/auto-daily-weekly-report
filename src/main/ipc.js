@@ -1,23 +1,59 @@
 // IPC 处理：把渲染进程的请求转成对纯逻辑层的调用。所有写操作落盘并广播 data-changed。
 
-import { ipcMain, clipboard, dialog, shell } from 'electron';
+import { ipcMain, clipboard, dialog, shell, ClipboardItem } from 'electron';
 import fs from 'node:fs';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { isDateStr, toDateStr } from '../shared/dates.js';
 import { buildDayView } from './logic/view.js';
 import { computeReviewDraft } from './logic/suggestions.js';
 import { applyReview } from './logic/review.js';
 import { buildReportMarkdown, regenerateReport } from './logic/report.js';
-import {
-  buildReportDraftSources,
-  getOrCreateReportDraft,
-  regenerateReportDraft,
-  reportDraftFileName,
-  saveReportDraft,
-  setReportDraftReviewed,
-} from './logic/report-draft.js';
 import { createTask, updateTask, deleteTask, cleanText, cleanMultiline } from './logic/tasks.js';
 import { buildTimeline } from './logic/activity.js';
+import { inspectRepo, globalGitEmail } from './git.js';
+import { publicSettings } from './logic/report-settings.js';
+import { testConnection } from './logic/model-client.js';
+import { createReportActions } from './report-actions.js';
+
+const RENDERER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'renderer');
+const pageKey = (file) => (process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file));
+
+// 本地页面 → 所属窗口和允许调用的通道；channels 为 null 表示主窗口页面不限
+const CAPTURE_CHANNELS = new Set(['adw:capture:options', 'adw:capture:add']);
+const PAGES = new Map([
+  [pageKey(path.join(RENDERER_DIR, 'index.html')), { window: 'main', channels: null }],
+  [pageKey(path.join(RENDERER_DIR, 'capture.html')), { window: 'capture', channels: CAPTURE_CHANNELS }],
+]);
+
+// 这些通道的失败不把异常原文带回渲染层或写进日志：可能夹带设置、报告素材或服务端响应
+const SENSITIVE_CHANNELS = new Set([
+  'adw:settings:update',
+  'adw:repo:pick',
+  'adw:ai:test',
+  'adw:report-draft:get',
+  'adw:report-draft:generate',
+  'adw:report-draft:save',
+  'adw:report-draft:review',
+  'adw:report-draft:copy',
+  'adw:report-draft:export',
+]);
+// 这几类错误只有固定的错误码和本地中文短句，可以原样返回
+const SAFE_ERRORS = new Set(['SettingsError', 'ReportDraftError', 'ReportServiceError', 'GitError']);
+
+// 测试连接的提示：只有状态、HTTP 状态码和本地短消息，不带服务端原文
+const PROBE_MESSAGES = {
+  network: '连接失败：无法访问接口地址',
+  timeout: '连接超时',
+  'invalid-config': '接口地址或模型名不合法（远程服务须用 https，本机服务可用 http）',
+  'no-key': '没有可用的 Key：请输入，或把接口地址改回保存 Key 时使用的地址',
+};
+const probeMessage = (result) => {
+  if (result.ok) return `连接成功 · ${result.latencyMs} ms`;
+  if (/^http-\d+$/.test(result.reason)) return `服务返回 HTTP ${result.reason.slice(5)}（请检查 Key、模型名和地址）`;
+  return PROBE_MESSAGES[result.reason] || '连接失败';
+};
 
 function reportPayload(state, date) {
   const cached = state.reports[date];
@@ -37,16 +73,43 @@ function captureOptions(state) {
 }
 
 export function registerIpc(ctx) {
-  const { getState, persist, notifyData, applySettings, setPaused, openCaptureWindow, getInfo } = ctx;
-  const state = getState();
+  const { getState, persist, notifyData, applySettings, setPaused, openCaptureWindow, getInfo, getMainWindow, getCaptureWindow, fetchImpl, reportService, writeDraft } = ctx;
+
+  // 只接受应用自己的窗口、顶层 frame、已加载的本地页面发来的调用
+  const senderPage = (event) => {
+    try {
+      const wc = event.sender;
+      const frame = event.senderFrame;
+      if (!wc || wc.isDestroyed() || !frame || frame.routingId !== wc.mainFrame.routingId) return null;
+      if (!frame.url.startsWith('file:')) return null;
+      const page = PAGES.get(pageKey(fileURLToPath(frame.url)));
+      if (!page) return null;
+      const owner = page.window === 'main' ? getMainWindow() : getCaptureWindow();
+      if (!owner || owner.isDestroyed() || owner.webContents !== wc) return null;
+      return page;
+    } catch {
+      return null;
+    }
+  };
+
+  const fail = (channel, err) => {
+    if (err && SAFE_ERRORS.has(err.name)) return { ok: false, error: err.message, code: err.code };
+    if (SENSITIVE_CHANNELS.has(channel)) {
+      console.error(`[ipc] ${channel}: ${(err && err.name) || 'Error'}`);
+      return { ok: false, error: '操作失败，请重试' };
+    }
+    console.error(`[ipc] ${channel}:`, err);
+    return { ok: false, error: (err && err.message) || String(err) };
+  };
 
   const handle = (channel, fn) => {
-    ipcMain.handle(channel, async (_event, payload) => {
+    ipcMain.handle(channel, async (event, payload) => {
+      const page = senderPage(event);
+      if (!page || (page.channels && !page.channels.has(channel))) return { ok: false, error: '不允许的调用来源' };
       try {
         return await fn(payload && typeof payload === 'object' ? payload : {});
       } catch (err) {
-        console.error(`[ipc] ${channel}:`, err);
-        return { ok: false, error: (err && err.message) || String(err) };
+        return fail(channel, err);
       }
     });
   };
@@ -56,7 +119,7 @@ export function registerIpc(ctx) {
     notifyData(reason);
   };
 
-  handle('adw:bootstrap', ({ date }) => {
+  handle('adw:bootstrap', async ({ date }) => {
     const s = getState();
     const today = toDateStr(new Date());
     const viewDate = isDateStr(date) ? date : today;
@@ -68,7 +131,9 @@ export function registerIpc(ctx) {
       ok: true,
       today,
       viewDate,
-      settings: s.settings,
+      // 不含 apiKey：渲染层只拿得到「是否已设置」和掩码
+      settings: publicSettings(s.settings),
+      gitEmail: await globalGitEmail(),
       tracker: { paused: Boolean(s.settings.paused) },
       info: getInfo(),
       todayView,
@@ -161,70 +226,52 @@ export function registerIpc(ctx) {
     return { ok: true, path: result.filePath };
   });
 
-  const draftResult = (s, draft) => ({
-    ok: true,
-    draft,
-    sources: buildReportDraftSources(s, draft.type, draft.periodStart),
+  // 选文件夹并确认是 git 工作树，返回归一后的仓库根；不是仓库时返回固定原因
+  handle('adw:repo:pick', async () => {
+    const win = getMainWindow();
+    const options = { title: '选择 git 仓库所在的文件夹', properties: ['openDirectory'] };
+    const picked = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (picked.canceled || !picked.filePaths.length) return { ok: false, canceled: true };
+    const { root, name } = await inspectRepo(picked.filePaths[0]);
+    return { ok: true, path: root, name };
   });
 
-  handle('adw:report-draft:get', ({ type, date }) => {
-    const s = getState();
-    const d = isDateStr(date) ? date : toDateStr(new Date());
-    const result = getOrCreateReportDraft(s, type || 'daily', d, Date.now());
-    if (!result) return { ok: false, error: '报告类型或日期不合法' };
-    if (result.created) persist();
-    return draftResult(s, result.draft);
+  // 只发一句固定提示；Key 用这次输入的，不保存，也不返回模型回复
+  handle('adw:ai:test', async (form) => {
+    const result = await testConnection(getState().settings.ai, form, fetchImpl);
+    return { ...result, message: probeMessage(result) };
   });
 
-  handle('adw:report-draft:generate', ({ type, date }) => {
-    const s = getState();
-    const d = isDateStr(date) ? date : toDateStr(new Date());
-    const draft = regenerateReportDraft(s, type || 'daily', d, Date.now());
-    if (!draft) return { ok: false, error: '报告类型或日期不合法' };
-    changed('report-draft');
-    return draftResult(s, draft);
+  // 报告通道：载荷只有类型、日期和版本（保存另带整份条目）。正文、来源和审核状态都以主进程保存的为准
+  const reportActions = createReportActions({
+    service: reportService,
+    getState,
+    writeDraft,
+    // Electron 45 的剪贴板按 W3C ClipboardItem 写入：一次调用同时提交纯文本和 HTML
+    clipboard: {
+      write: ({ text, html }) => clipboard.write([new ClipboardItem({ 'text/plain': text, 'text/html': html })]),
+    },
+    showSaveDialog: (options) => {
+      const win = getMainWindow();
+      return win && !win.isDestroyed() ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options);
+    },
+    writeFile: (file, data) => fs.promises.writeFile(file, data, 'utf8'),
   });
-
-  handle('adw:report-draft:save', ({ type, date, markdown }) => {
-    const s = getState();
-    const result = saveReportDraft(s, type || 'daily', date, markdown, Date.now());
-    if (!result.ok) return result;
-    changed('report-draft');
-    return draftResult(s, result.draft);
-  });
-
-  handle('adw:report-draft:review', ({ type, date, reviewed }) => {
-    const s = getState();
-    const result = setReportDraftReviewed(s, type || 'daily', date, Boolean(reviewed), Date.now());
-    if (!result.ok) return result;
-    changed('report-draft');
-    return draftResult(s, result.draft);
-  });
-
-  handle('adw:report-draft:export', async ({ type, date }) => {
-    const s = getState();
-    const d = isDateStr(date) ? date : toDateStr(new Date());
-    const result = getOrCreateReportDraft(s, type || 'daily', d, Date.now());
-    if (!result) return { ok: false, error: '报告类型或日期不合法' };
-    const draft = result.draft;
-    const saveResult = await dialog.showSaveDialog({
-      title: draft.type === 'weekly' ? '导出周报草稿' : '导出日报草稿',
-      defaultPath: reportDraftFileName(draft),
-      filters: [{ name: 'Markdown', extensions: ['md'] }],
-    });
-    if (saveResult.canceled || !saveResult.filePath) return { ok: false, canceled: true };
-    fs.writeFileSync(saveResult.filePath, draft.markdown, 'utf8');
-    return { ok: true, path: saveResult.filePath };
-  });
+  handle('adw:report-draft:get', ({ type, date }) => reportActions.get({ type, date }));
+  handle('adw:report-draft:generate', ({ type, date }) => reportActions.generate({ type, date }));
+  handle('adw:report-draft:save', ({ type, date, revision, items }) => reportActions.save({ type, date, revision, items }));
+  handle('adw:report-draft:review', ({ type, date, revision, reviewed }) => reportActions.review({ type, date, revision, reviewed: Boolean(reviewed) }));
+  handle('adw:report-draft:copy', ({ type, date, revision }) => reportActions.copy({ type, date, revision }));
+  handle('adw:report-draft:export', ({ type, date, revision }) => reportActions.exportFile({ type, date, revision }));
 
   handle('adw:clipboard:write', async ({ text }) => {
     await clipboard.writeText(String(text || ''));
     return { ok: true };
   });
 
-  handle('adw:settings:update', ({ patch }) => {
-    const s = getState();
-    const result = applySettings(patch || {});
+  // 报告设置里可能要解析仓库根目录，保存是异步的；校验失败时一个字段都不写
+  handle('adw:settings:update', async ({ patch }) => {
+    const result = await applySettings(patch || {});
     if (result.ok) changed('settings');
     return result;
   });

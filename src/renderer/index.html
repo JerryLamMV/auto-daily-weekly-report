@@ -70,7 +70,7 @@
       <div class="view-head">
         <div>
           <h2>报告草稿</h2>
-          <p class="muted small">半自动生成日报与周报草稿；直接修改正文并核对参考素材，确认无误后标记“已审核”，再自行复制或导出提交。</p>
+          <p class="muted small">按你配置的 git 仓库提交生成日报与周报草稿。每一条都能展开到来源提交；逐条核对事实后标记“已审核”，才能复制或导出，报告仍由你自行提交。</p>
         </div>
       </div>
       <div class="card report-toolbar">
@@ -90,6 +90,7 @@
           <span id="report-status" class="pill pill-draft">草稿 · 待审核</span>
           <span id="report-dirty-badge" class="tag warn" hidden>有未保存修改</span>
         </div>
+        <p id="report-headline" class="muted small report-headline"></p>
         <div class="row report-actions">
           <button type="button" id="btn-regen-report" class="btn ghost">重新生成</button>
           <button type="button" id="btn-save-report" class="btn ghost">保存草稿</button>
@@ -98,18 +99,15 @@
           <button type="button" id="btn-export-report" class="btn ghost">导出 .md</button>
           <span id="report-meta" class="muted small"></span>
         </div>
+        <div id="report-notice" class="report-notice" hidden></div>
       </div>
-      <div class="report-layout">
+      <p id="report-progress" class="report-progress muted small" hidden></p>
+      <div id="report-body" class="report-layout">
         <div class="card report-editor-card">
-          <div class="row report-editor-head">
-            <h3>草稿正文（可直接编辑，支持 Markdown）</h3>
-            <span class="muted small">保存修改后需重新确认审核状态</span>
-          </div>
-          <textarea id="report-editor" class="report-editor" spellcheck="false" aria-label="报告草稿正文"></textarea>
-          <p class="muted small report-submit-hint">本工具不会替你提交报告。审核完成后，点击「复制正文」粘贴到公司日报/周报系统，或导出 .md 文件。</p>
+          <div id="report-items"></div>
         </div>
         <aside class="card report-sources-card">
-          <h3>核对参考（不随正文复制）</h3>
+          <h3>来源（不随正文复制）</h3>
           <div id="report-sources"></div>
         </aside>
       </div>
@@ -120,7 +118,7 @@
       <div class="view-head">
         <div>
           <h2>设置</h2>
-          <p class="muted small">数据只保存在本机；状态建议与日报/周报草稿使用本地规则生成，不联网、不上传。</p>
+          <p class="muted small">窗口活动、任务和补记只保存在本机。日报/周报草稿默认用本地规则生成；开启「大模型总结」后才会联网，发送范围见下方说明。</p>
         </div>
       </div>
       <div class="grid-2">
@@ -159,6 +157,57 @@
             <textarea id="set-excluded-keywords" rows="4" placeholder="私人邮箱"></textarea>
           </label>
           <p class="muted small">标题包含关键词或应用命中时，该时段不记录；浏览器页面标题也能这样排除。</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>报告来源</h3>
+          <p class="muted small">日报和周报草稿只统计这些仓库里、指定作者的本地分支提交；不 fetch，不读取文件内容和 diff。</p>
+          <div id="repo-list"></div>
+          <div class="row">
+            <button type="button" id="btn-add-repo" class="btn ghost">添加仓库</button>
+            <span class="muted small">选择仓库所在的文件夹，保存时归一到仓库根目录。</span>
+          </div>
+          <label class="field">
+            <span>只统计这些作者的提交（邮箱，每行一个；留空统计全部作者）</span>
+            <textarea id="set-report-authors" rows="3" placeholder="name@example.com" spellcheck="false" autocomplete="off"></textarea>
+          </label>
+        </div>
+        <div class="card">
+          <h3>大模型总结</h3>
+          <label class="check">
+            <input type="checkbox" id="set-ai-mode" />
+            <span>启用大模型总结（默认关闭，草稿按本地规则生成）</span>
+          </label>
+          <label class="field">
+            <span>服务商（只填入地址和推荐模型，都可以改）</span>
+            <select id="set-ai-provider"></select>
+          </label>
+          <label class="field">
+            <span>接口地址（OpenAI 兼容接口的根地址）</span>
+            <input type="text" id="set-ai-base-url" maxlength="300" placeholder="https://open.bigmodel.cn/api/paas/v4" spellcheck="false" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>模型名</span>
+            <input type="text" id="set-ai-model" maxlength="120" placeholder="glm-5.4" spellcheck="false" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>API Key（只保存在本机，保存后不再显示；Ollama 等本机服务可填任意占位值）</span>
+            <input type="password" id="set-ai-key" maxlength="400" autocomplete="new-password" spellcheck="false" />
+          </label>
+          <div class="row">
+            <span id="set-ai-key-hint" class="muted small"></span>
+            <button type="button" id="btn-clear-ai-key" class="btn ghost small" hidden>清除已保存的 Key</button>
+          </div>
+          <label class="field">
+            <span>单次请求超时（秒，5–180）</span>
+            <input type="number" id="set-ai-timeout" min="5" max="180" step="1" />
+          </label>
+          <div class="row">
+            <button type="button" id="btn-ai-test" class="btn ghost">测试连接</button>
+            <span id="ai-test-result" class="muted small" role="status"></span>
+          </div>
+          <p id="ai-privacy" class="muted small">启用后：日报会发送清理后的提交信息（日期、项目名、时间、标题和可选的正文片段），周报会发送有来源的日报文字（可能包含你保存的修改）；不发送邮箱、Git 哈希、仓库路径、窗口活动、任务和补记。自动清理只能处理可识别的内容，剩余的自然语言仍会发送到你确认的服务。「测试连接」只发送一句固定提示，不保存输入的 Key。远程服务只允许 HTTPS，本机服务可用 HTTP。</p>
         </div>
       </div>
       <div class="card settings-actions">

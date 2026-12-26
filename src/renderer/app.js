@@ -12,17 +12,22 @@
     boot: null,
     paused: false,
     settingsDirty: false,
+    repos: [],
+    gitEmail: null,
+    clearAiKey: false,
     review: null,
     reviewBusy: false,
     refreshTimer: null,
     reportType: 'daily',
     reportDate: ADW.localToday(),
-    reportDraft: null,
-    reportSources: null,
-    reportText: '',
+    reportDraft: null, // 主进程保存的草稿
+    reportItems: [], // 编辑副本
+    reportChanges: [], // 打开已有草稿时主进程返回的来源变化
+    reportNotes: [],
     reportDirty: false,
     reportLoading: false,
     reportRequest: 0,
+    reportProgress: '',
   };
 
   window.addEventListener('error', (event) => {
@@ -52,6 +57,7 @@
     S.boot = res;
     S.today = res.today;
     S.paused = Boolean(res.tracker && res.tracker.paused);
+    S.gitEmail = typeof res.gitEmail === 'string' ? res.gitEmail : null;
     if (!S.viewDate) S.viewDate = res.viewDate;
     renderAll();
   }
@@ -97,7 +103,12 @@
     else if (S.tab === 'timeline') ADW.renderTimeline(S.boot.viewDateTimeline);
     else if (S.tab === 'report') renderReportSection();
     else if (S.tab === 'settings') {
-      if (!S.settingsDirty) ADW.fillSettings(S.boot.settings, S.boot.info);
+      // 有未保存修改时保留表单，否则按主进程返回的设置回填
+      if (!S.settingsDirty) {
+        S.repos = (S.boot.settings.reportRepos || []).map((repo) => ({ ...repo }));
+        S.clearAiKey = false;
+        ADW.fillSettings(S.boot.settings, S.boot.info);
+      }
     }
   }
 
@@ -214,46 +225,76 @@
     return S.reportType === 'weekly' ? ADW.startOfWeekStr(S.reportDate) : S.reportDate;
   }
 
-  function renderReportSection() {
-    const expected = expectedReportStart();
-    const matches = Boolean(S.reportDraft && S.reportDraft.type === S.reportType && S.reportDraft.periodStart === expected);
-    $('#report-date').value = S.reportDate;
-    ADW.renderReportView({
-      draft: matches ? S.reportDraft : null,
-      sources: matches ? S.reportSources : null,
-      dirty: matches && S.reportDirty,
-      loading: S.reportLoading,
-      editorText: matches ? S.reportText : '',
-      reportType: S.reportType,
-    });
+  // 当前选择对应的那一份已保存草稿；键不一致说明正在切换周期，这时不展示旧稿
+  function currentReport() {
+    return S.reportDraft && S.reportDraft.key === `${S.reportType}:${expectedReportStart()}` ? S.reportDraft : null;
   }
 
-  async function loadReportDraft({ force = false } = {}) {
-    const expected = expectedReportStart();
-    if (!force && S.reportDraft && S.reportDraft.type === S.reportType && S.reportDraft.periodStart === expected && S.reportSources) {
-      renderReportSection();
-      return;
-    }
+  const cloneItems = (items) => (Array.isArray(items) ? items : []).map((item) => ({ ...item, sources: (item.sources || []).map((source) => ({ ...source })) }));
+  // 编辑副本和已保存版本是否一致：只看条目顺序、ID 和文字
+  function reportDirtyNow() {
+    const draft = currentReport();
+    if (!draft) return false;
+    const saved = draft.items || [];
+    return S.reportItems.length !== saved.length
+      || S.reportItems.some((item, index) => item.id !== saved[index].id || item.text !== saved[index].text);
+  }
+
+  const reportProps = () => {
+    const draft = currentReport();
+    return {
+      draft,
+      items: draft ? S.reportItems : [],
+      changes: draft ? S.reportChanges : [],
+      notes: draft ? S.reportNotes : [],
+      dirty: Boolean(draft) && S.reportDirty,
+      loading: S.reportLoading,
+      progress: S.reportProgress,
+      reportType: S.reportType,
+    };
+  };
+  // 全量重画（载入、保存、增删条目后）。左栏结构没变时 views 会跳过重画
+  function renderReportSection() {
+    $('#report-date').value = S.reportDate;
+    ADW.renderReportView(reportProps());
+  }
+
+  function applyLoadedReport(res) {
+    const draft = res.draft;
+    // 同一版草稿重新载入时保留未保存的编辑副本
+    const keepEdits = S.reportDirty && Boolean(S.reportDraft)
+      && S.reportDraft.key === draft.key && S.reportDraft.revision === draft.revision;
+    S.reportType = draft.type;
+    S.reportDate = draft.periodStart;
+    S.reportDraft = draft;
+    S.reportChanges = Array.isArray(res.changes) ? res.changes : [];
+    S.reportNotes = [
+      ...(res.conflict ? [{ tone: 'warn', text: '草稿在生成期间被修改，已保留当前版本。' }] : []),
+      ...(res.retry ? [{ tone: 'warn', text: '所有仓库都读取失败，已保留原来的周报，请稍后重试。' }] : []),
+    ];
+    if (!keepEdits) S.reportItems = cloneItems(draft.items);
+    S.reportDirty = reportDirtyNow();
+    renderReportSection();
+  }
+
+  // 每次进入都向主进程要一次：已有草稿会做本地采集并带回来源变化，不用界面缓存跳过
+  async function loadReportDraft() {
     const token = ++S.reportRequest;
     const reqType = S.reportType;
     const reqDate = S.reportDate;
     S.reportLoading = true;
+    S.reportProgress = '';
     renderReportSection();
     const res = await api.invoke('adw:report-draft:get', { type: reqType, date: reqDate });
-    if (token !== S.reportRequest) return;
+    if (token !== S.reportRequest) return; // 期间切换了周期：丢弃迟到的结果
     S.reportLoading = false;
+    S.reportProgress = '';
     if (!res || !res.ok) {
       toast((res && res.error) || '加载报告草稿失败', 'error');
       renderReportSection();
       return;
     }
-    S.reportType = res.draft.type;
-    S.reportDate = res.draft.periodStart;
-    S.reportDraft = res.draft;
-    S.reportSources = res.sources;
-    S.reportText = res.draft.markdown;
-    S.reportDirty = false;
-    renderReportSection();
+    applyLoadedReport(res);
   }
 
   function confirmDiscardReportChanges() {
@@ -268,29 +309,45 @@
     }
     if (type) S.reportType = type;
     if (date) S.reportDate = date;
-    S.reportDirty = false;
     await loadReportDraft();
   }
 
-  async function saveCurrentReport({ silent = false } = {}) {
-    if (!S.reportDraft) return false;
-    const markdown = $('#report-editor').value;
-    const res = await api.invoke('adw:report-draft:save', {
-      type: S.reportDraft.type,
-      date: S.reportDraft.periodStart,
-      markdown,
-    });
+  async function saveCurrentReport() {
+    const draft = currentReport();
+    if (!draft) return false;
+    // 已有条目只提交文字（来源以主进程保存的为准）；新加的手动条目不带 ID，由主进程分配
+    const items = S.reportItems.map((item) => (item.id ? { id: item.id, text: item.text } : { repoId: item.repoId, text: item.text }));
+    const res = await api.invoke('adw:report-draft:save', { type: draft.type, date: draft.periodStart, revision: draft.revision, items });
     if (!res || !res.ok) {
-      toast((res && res.error) || '保存草稿失败', 'error');
+      const stale = Boolean(res) && res.code === 'stale-revision';
+      toast(stale
+        ? '草稿已在别处更新，没有保存：你的修改还留在编辑框里，请先记下需要的内容，再重新打开这一期载入最新版本'
+        : (res && res.error) || '保存草稿失败', 'error');
       return false;
     }
+    if (currentReport() !== draft) return true; // 保存期间切换了周期：主进程已存好，不动当前页面
     S.reportDraft = res.draft;
-    S.reportSources = res.sources;
-    S.reportText = res.draft.markdown;
+    S.reportItems = cloneItems(res.draft.items);
     S.reportDirty = false;
     renderReportSection();
-    if (!silent) toast('草稿已保存；如修改过正文，请重新确认审核状态');
+    toast('草稿已保存；修改后需要重新标记为已审核');
     return true;
+  }
+
+  // 输出（复制 / 导出）只针对当前已保存、已审核的版本，由主进程重新核验
+  function outputRequest() {
+    const draft = currentReport();
+    if (!draft || S.reportDirty) return null;
+    return { type: draft.type, date: draft.periodStart, revision: draft.revision };
+  }
+
+  // 生成进度只认当前这一期；周报逐日补日报时发出的 daily 进度也属于本周
+  function progressForCurrentReport(key) {
+    if (typeof key !== 'string') return false;
+    const expected = `${S.reportType}:${expectedReportStart()}`;
+    if (key === expected) return true;
+    const date = key.startsWith('daily:') ? key.slice(6) : '';
+    return S.reportType === 'weekly' && Boolean(date) && date >= expected.slice(7) && date <= ADW.addDaysStr(expected.slice(7), 6);
   }
 
   $('.report-kind-switch').addEventListener('click', (e) => {
@@ -306,99 +363,212 @@
 
   $('#btn-report-prev').addEventListener('click', () => {
     const base = (S.reportDraft && S.reportDraft.periodStart) || S.reportDate;
-    const step = S.reportType === 'weekly' ? -7 : -1;
-    changeReportSelection(S.reportType, ADW.addDaysStr(base, step));
+    changeReportSelection(S.reportType, ADW.addDaysStr(base, S.reportType === 'weekly' ? -7 : -1));
   });
   $('#btn-report-next').addEventListener('click', () => {
     const base = (S.reportDraft && S.reportDraft.periodStart) || S.reportDate;
-    const step = S.reportType === 'weekly' ? 7 : 1;
-    changeReportSelection(S.reportType, ADW.addDaysStr(base, step));
+    changeReportSelection(S.reportType, ADW.addDaysStr(base, S.reportType === 'weekly' ? 7 : 1));
   });
   $('#btn-report-current').addEventListener('click', () => changeReportSelection(S.reportType, S.today));
 
-  $('#report-editor').addEventListener('input', (e) => {
-    S.reportText = e.target.value;
-    S.reportDirty = true;
-    renderReportSection();
+  // 改字只改 text，来源不变；只重画状态和右栏，不打断输入
+  $('#report-items').addEventListener('input', (event) => {
+    if (!event.target.classList.contains('report-item-text')) return;
+    const item = S.reportItems[Number(event.target.closest('.report-item').dataset.index)];
+    if (!item) return;
+    item.text = event.target.value;
+    event.target.title = item.text;
+    S.reportDirty = reportDirtyNow();
+    ADW.renderReportStatus(reportProps());
+  });
+
+  $('#report-items').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-action]');
+    if (!btn) return;
+    if (btn.dataset.action === 'go-settings') {
+      setTab('settings');
+      return;
+    }
+    // 「手动添加条目」在项目分组里，不在某一行内：新条目没有来源，保存时由主进程分配 ID
+    if (btn.dataset.action === 'add-item') {
+      S.reportItems.push({ id: null, repoId: btn.dataset.repoId, text: '', origin: 'manual', sources: [] });
+      S.reportDirty = true;
+      renderReportSection();
+      const input = $('#report-items .report-item.is-new .report-item-text');
+      if (input) input.focus();
+      return;
+    }
+    const row = btn.closest('.report-item');
+    if (!row) return;
+    if (btn.dataset.action === 'toggle-sources') {
+      ADW.toggleReportItemSources(row);
+      return;
+    }
+    if (btn.dataset.action === 'remove-item') {
+      S.reportItems.splice(Number(row.dataset.index), 1); // 连同引用一起删，右栏随之更新
+      S.reportDirty = reportDirtyNow();
+      renderReportSection();
+    }
+  });
+
+  // 右栏的引用入口：定位到条目并展开它的来源
+  $('#report-sources').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-action="focus-item"]');
+    if (!btn) return;
+    const row = $(`#report-items .report-item[data-index="${btn.dataset.index}"]`);
+    if (!row) return;
+    ADW.toggleReportItemSources(row, true);
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const input = row.querySelector('.report-item-text');
+    if (input) input.focus();
   });
 
   $('#btn-save-report').addEventListener('click', () => saveCurrentReport());
 
+  // 标记 / 取消已审核：针对当前已保存的版本；不再先自动保存
   $('#btn-review-report').addEventListener('click', async () => {
-    if (!S.reportDraft) return;
-    if (S.reportDirty && !(await saveCurrentReport({ silent: true }))) return;
-    const reviewed = !Boolean(S.reportDraft.reviewedAt);
-    const res = await api.invoke('adw:report-draft:review', {
-      type: S.reportDraft.type,
-      date: S.reportDraft.periodStart,
-      reviewed,
-    });
+    const draft = currentReport();
+    if (!draft) return;
+    if (S.reportDirty) {
+      toast('请先保存修改，再标记为已审核', 'error');
+      return;
+    }
+    const reviewed = !Boolean(draft.reviewedAt);
+    if (reviewed && !window.confirm('标记前请确认：已逐条对照右侧的来源，核实过每一条内容的事实、数字和措辞。\n\n未审核的草稿不能复制或导出。确定标记为已审核吗？')) return;
+    const res = await api.invoke('adw:report-draft:review', { type: draft.type, date: draft.periodStart, revision: draft.revision, reviewed });
     if (!res || !res.ok) {
       toast((res && res.error) || '更新审核状态失败', 'error');
       return;
     }
-    S.reportDraft = res.draft;
-    S.reportSources = res.sources;
-    renderReportSection();
-    toast(reviewed ? '已标记为已审核，可复制或导出后自行提交' : '已取消审核标记');
+    if (currentReport() === draft) {
+      S.reportDraft = res.draft;
+      S.reportDirty = reportDirtyNow();
+      renderReportSection();
+    }
+    toast(reviewed ? '已标记为已审核，可以复制或导出；报告仍需你自行提交' : '已取消审核标记');
   });
 
   $('#btn-copy-report').addEventListener('click', async () => {
-    const text = $('#report-editor').value;
-    if (!text.trim()) {
-      toast('正文为空，无法复制', 'error');
-      return;
-    }
-    const res = await api.invoke('adw:clipboard:write', { text });
-    if (res && res.ok) toast(`已复制正文到剪贴板${S.reportDirty ? '（含未保存修改）' : ''}，请自行提交`);
-    else toast('复制失败', 'error');
+    const payload = outputRequest();
+    if (!payload) return;
+    const res = await api.invoke('adw:report-draft:copy', payload);
+    if (res && res.ok) toast('已复制正文到剪贴板，请自行提交');
+    else toast((res && res.error) || '复制失败', 'error');
   });
 
   $('#btn-export-report').addEventListener('click', async () => {
-    if (!S.reportDraft) return;
-    if (S.reportDirty && !(await saveCurrentReport({ silent: true }))) return;
-    const res = await api.invoke('adw:report-draft:export', {
-      type: S.reportDraft.type,
-      date: S.reportDraft.periodStart,
-    });
+    const payload = outputRequest();
+    if (!payload) return;
+    const res = await api.invoke('adw:report-draft:export', payload);
     if (res && res.ok) toast(`已导出：${res.path}，请自行提交`);
     else if (res && !res.canceled) toast((res && res.error) || '导出失败', 'error');
   });
 
   $('#btn-regen-report').addEventListener('click', async () => {
-    if (!S.reportDraft) return;
-    if ((S.reportDirty || S.reportDraft.edited || S.reportDraft.reviewedAt)
-      && !window.confirm('重新生成会覆盖当前草稿正文，并重置审核状态。确定继续吗？')) return;
-    const res = await api.invoke('adw:report-draft:generate', {
-      type: S.reportDraft.type,
-      date: S.reportDraft.periodStart,
-    });
+    const draft = currentReport();
+    if (!draft) return;
+    if ((S.reportDirty || draft.edited || draft.reviewedAt)
+      && !window.confirm('重新生成会覆盖当前草稿的条目和来源快照，并重置审核状态。确定继续吗？')) return;
+    const token = ++S.reportRequest;
+    S.reportLoading = true;
+    S.reportProgress = '';
+    renderReportSection();
+    const res = await api.invoke('adw:report-draft:generate', { type: draft.type, date: draft.periodStart });
+    if (token !== S.reportRequest) return; // 过期响应不更新页面
+    S.reportLoading = false;
+    S.reportProgress = '';
     if (!res || !res.ok) {
       toast((res && res.error) || '重新生成失败', 'error');
+      renderReportSection();
       return;
     }
-    S.reportDraft = res.draft;
-    S.reportSources = res.sources;
-    S.reportText = res.draft.markdown;
-    S.reportDirty = false;
-    renderReportSection();
-    toast('已按最新记录重新生成草稿，请审核后提交');
+    applyLoadedReport(res);
+    toast('已重新生成草稿，请逐条核对后标记为已审核');
   });
 
   // ---------- 设置 ----------
+
+  const savedAi = () => (S.boot && S.boot.settings && S.boot.settings.ai) || {};
 
   $('#view-settings').addEventListener('input', () => {
     S.settingsDirty = true;
   });
 
+  $('#btn-add-repo').addEventListener('click', async () => {
+    const picked = await api.invoke('adw:repo:pick', {});
+    if (!picked || !picked.ok) {
+      if (picked && picked.error) toast(picked.error, 'error');
+      return;
+    }
+    const first = S.repos.length === 0;
+    S.repos = [...S.repos, { name: picked.name, path: picked.path }];
+    S.settingsDirty = true;
+    ADW.renderRepoList(S.repos);
+    // 第一个仓库加进来时用本机 git 的全局邮箱预填作者，可以清空
+    if (first && S.gitEmail && !$('#set-report-authors').value.trim()) $('#set-report-authors').value = `${S.gitEmail}\n`;
+  });
+
+  $('#repo-list').addEventListener('input', (event) => {
+    const row = event.target.closest('.repo-row');
+    const repo = row && S.repos[Number(row.dataset.repoIndex)];
+    if (repo && event.target.dataset.repoField === 'name') repo.name = event.target.value;
+  });
+
+  $('#repo-list').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-action="remove-repo"]');
+    if (!btn) return;
+    S.repos = S.repos.filter((_, index) => index !== Number(btn.dataset.index));
+    S.settingsDirty = true;
+    ADW.renderRepoList(S.repos);
+  });
+
+  // 选服务商只是把地址和推荐模型填进输入框，仍可手改
+  $('#set-ai-provider').addEventListener('change', () => {
+    const preset = ADW.AI_PROVIDERS.find((p) => p.id === $('#set-ai-provider').value);
+    if (preset && preset.baseUrl) {
+      $('#set-ai-base-url').value = preset.baseUrl;
+      $('#set-ai-model').value = preset.model;
+    }
+    ADW.updateAiKeyHint({ savedAi: savedAi(), clearKey: S.clearAiKey });
+  });
+
+  $('#set-ai-base-url').addEventListener('input', () => ADW.updateAiKeyHint({ savedAi: savedAi(), clearKey: S.clearAiKey }));
+  $('#set-ai-key').addEventListener('input', () => {
+    S.clearAiKey = false;
+    ADW.updateAiKeyHint({ savedAi: savedAi(), clearKey: false });
+  });
+  $('#btn-clear-ai-key').addEventListener('click', () => {
+    S.clearAiKey = true;
+    $('#set-ai-key').value = '';
+    S.settingsDirty = true;
+    ADW.updateAiKeyHint({ savedAi: savedAi(), clearKey: true });
+  });
+
+  // 测试连接：用本次输入的 Key（或已绑定到该地址的已保存 Key），主进程只回状态和延迟
+  $('#btn-ai-test').addEventListener('click', async () => {
+    const out = $('#ai-test-result');
+    const button = $('#btn-ai-test');
+    const form = { baseUrl: $('#set-ai-base-url').value.trim(), model: $('#set-ai-model').value.trim() };
+    const typed = $('#set-ai-key').value.trim();
+    if (typed && !S.clearAiKey) form.apiKey = typed;
+    out.textContent = '正在测试…';
+    out.className = 'muted small';
+    button.disabled = true;
+    const res = await api.invoke('adw:ai:test', form);
+    button.disabled = false;
+    out.textContent = (res && res.message) || '连接失败';
+    out.className = `muted small ${res && res.ok ? 'ai-test-ok' : 'ai-test-fail'}`;
+  });
+
   $('#btn-save-settings').addEventListener('click', async () => {
-    const patch = ADW.collectSettings();
+    const patch = ADW.collectSettings({ repos: S.repos, clearKey: S.clearAiKey });
     const res = await api.invoke('adw:settings:update', { patch });
     if (!res || !res.ok) {
       toast((res && res.error) || '保存失败', 'error');
       return;
     }
     S.settingsDirty = false;
+    S.clearAiKey = false;
     toast('设置已保存');
     await refresh();
   });
@@ -455,8 +625,8 @@
   async function closeReview() {
     S.review = null;
     $('#review-overlay').hidden = true;
+    // 收工核对不改变 Git 报告草稿，这里不需要重新载入
     await refresh();
-    if (S.tab === 'report' && !S.reportDirty) await loadReportDraft({ force: true });
   }
 
   function renderReview() {
@@ -616,6 +786,14 @@
     if (S.review) return; // 核对过程中不打断，关闭后再刷新
     scheduleRefresh();
   });
+  // 生成进度：以草稿键匹配当前周期，别的周期的进度不更新页面
+  api.on('adw:report-progress', (payload) => {
+    if (!payload || typeof payload.message !== 'string' || !progressForCurrentReport(payload.key)) return;
+    S.reportProgress = payload.message;
+    $('#report-progress').hidden = false;
+    $('#report-progress').textContent = payload.message;
+    $('#report-body').dataset.ready = '0';
+  });
   api.on('adw:tracker-changed', (payload) => {
     S.paused = Boolean(payload && payload.paused);
     updateTrackerPill();
@@ -630,7 +808,8 @@
     openReview,
     closeReview,
     refresh,
-    loadReportDraft: () => loadReportDraft({ force: true }),
+    loadReport: ({ type, date }) => changeReportSelection(type, date),
+    loadReportDraft: () => loadReportDraft(),
     getState: () => ({ tab: S.tab, today: S.today, viewDate: S.viewDate, boot: S.boot, review: S.review }),
   };
 
