@@ -41,6 +41,15 @@
     return `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}`;
   };
 
+  ADW.startOfWeekStr = function (dateStr) {
+    const [y, m, d] = String(dateStr).split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const day = dt.getDay();
+    const offset = day === 0 ? -6 : 1 - day;
+    dt.setDate(dt.getDate() + offset);
+    return `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}`;
+  };
+
   ADW.fmtClock = function (ts) {
     const d = new Date(ts);
     return `${p2(d.getHours())}:${p2(d.getMinutes())}`;

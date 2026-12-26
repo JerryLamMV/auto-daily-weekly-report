@@ -15,6 +15,14 @@
     review: null,
     reviewBusy: false,
     refreshTimer: null,
+    reportType: 'daily',
+    reportDate: ADW.localToday(),
+    reportDraft: null,
+    reportSources: null,
+    reportText: '',
+    reportDirty: false,
+    reportLoading: false,
+    reportRequest: 0,
   };
 
   window.addEventListener('error', (event) => {
@@ -29,6 +37,7 @@
     const nowToday = ADW.localToday();
     if (nowToday !== S.today) {
       if (S.viewDate === S.today) S.viewDate = nowToday;
+      if (S.reportDate === S.today) S.reportDate = nowToday;
       S.today = nowToday;
     }
   }
@@ -65,6 +74,7 @@
   function setTab(tab) {
     S.tab = tab;
     if (S.boot) renderAll();
+    return tab === 'report' ? loadReportDraft() : Promise.resolve();
   }
 
   function renderAll() {
@@ -81,12 +91,11 @@
     }
 
     $('#timeline-date').value = S.viewDate;
-    $('#report-date').value = S.viewDate;
     $('#review-title').textContent = `收工核对 · ${S.today}`;
 
     if (S.tab === 'today') renderTodayView();
     else if (S.tab === 'timeline') ADW.renderTimeline(S.boot.viewDateTimeline);
-    else if (S.tab === 'report') ADW.renderReport(S.boot.viewDateReport);
+    else if (S.tab === 'report') renderReportSection();
     else if (S.tab === 'settings') {
       if (!S.settingsDirty) ADW.fillSettings(S.boot.settings, S.boot.info);
     }
@@ -192,43 +201,188 @@
   $('#btn-capture').addEventListener('click', () => api.invoke('adw:capture:open'));
   $('#btn-review').addEventListener('click', openReview);
 
-  // ---------- 时间线 / 日报 日期 ----------
+  // ---------- 时间线日期 ----------
 
   $('#timeline-date').addEventListener('change', (e) => {
     if (!e.target.value) return;
     S.viewDate = e.target.value;
     refresh();
   });
-  $('#report-date').addEventListener('change', (e) => {
-    if (!e.target.value) return;
-    S.viewDate = e.target.value;
-    refresh();
+  // ---------- 报告草稿（日报 / 周报） ----------
+
+  function expectedReportStart() {
+    return S.reportType === 'weekly' ? ADW.startOfWeekStr(S.reportDate) : S.reportDate;
+  }
+
+  function renderReportSection() {
+    const expected = expectedReportStart();
+    const matches = Boolean(S.reportDraft && S.reportDraft.type === S.reportType && S.reportDraft.periodStart === expected);
+    $('#report-date').value = S.reportDate;
+    ADW.renderReportView({
+      draft: matches ? S.reportDraft : null,
+      sources: matches ? S.reportSources : null,
+      dirty: matches && S.reportDirty,
+      loading: S.reportLoading,
+      editorText: matches ? S.reportText : '',
+      reportType: S.reportType,
+    });
+  }
+
+  async function loadReportDraft({ force = false } = {}) {
+    const expected = expectedReportStart();
+    if (!force && S.reportDraft && S.reportDraft.type === S.reportType && S.reportDraft.periodStart === expected && S.reportSources) {
+      renderReportSection();
+      return;
+    }
+    const token = ++S.reportRequest;
+    const reqType = S.reportType;
+    const reqDate = S.reportDate;
+    S.reportLoading = true;
+    renderReportSection();
+    const res = await api.invoke('adw:report-draft:get', { type: reqType, date: reqDate });
+    if (token !== S.reportRequest) return;
+    S.reportLoading = false;
+    if (!res || !res.ok) {
+      toast((res && res.error) || '加载报告草稿失败', 'error');
+      renderReportSection();
+      return;
+    }
+    S.reportType = res.draft.type;
+    S.reportDate = res.draft.periodStart;
+    S.reportDraft = res.draft;
+    S.reportSources = res.sources;
+    S.reportText = res.draft.markdown;
+    S.reportDirty = false;
+    renderReportSection();
+  }
+
+  function confirmDiscardReportChanges() {
+    if (!S.reportDirty) return true;
+    return window.confirm('当前草稿有未保存的修改，切换后将丢失。确定继续吗？');
+  }
+
+  async function changeReportSelection(type, date) {
+    if (!confirmDiscardReportChanges()) {
+      $('#report-date').value = S.reportDate;
+      return;
+    }
+    if (type) S.reportType = type;
+    if (date) S.reportDate = date;
+    S.reportDirty = false;
+    await loadReportDraft();
+  }
+
+  async function saveCurrentReport({ silent = false } = {}) {
+    if (!S.reportDraft) return false;
+    const markdown = $('#report-editor').value;
+    const res = await api.invoke('adw:report-draft:save', {
+      type: S.reportDraft.type,
+      date: S.reportDraft.periodStart,
+      markdown,
+    });
+    if (!res || !res.ok) {
+      toast((res && res.error) || '保存草稿失败', 'error');
+      return false;
+    }
+    S.reportDraft = res.draft;
+    S.reportSources = res.sources;
+    S.reportText = res.draft.markdown;
+    S.reportDirty = false;
+    renderReportSection();
+    if (!silent) toast('草稿已保存；如修改过正文，请重新确认审核状态');
+    return true;
+  }
+
+  $('.report-kind-switch').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-report-type]');
+    if (!btn || btn.dataset.reportType === S.reportType) return;
+    changeReportSelection(btn.dataset.reportType, S.reportDate);
   });
 
-  // ---------- 日报 ----------
+  $('#report-date').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    changeReportSelection(S.reportType, e.target.value);
+  });
+
+  $('#btn-report-prev').addEventListener('click', () => {
+    const base = (S.reportDraft && S.reportDraft.periodStart) || S.reportDate;
+    const step = S.reportType === 'weekly' ? -7 : -1;
+    changeReportSelection(S.reportType, ADW.addDaysStr(base, step));
+  });
+  $('#btn-report-next').addEventListener('click', () => {
+    const base = (S.reportDraft && S.reportDraft.periodStart) || S.reportDate;
+    const step = S.reportType === 'weekly' ? 7 : 1;
+    changeReportSelection(S.reportType, ADW.addDaysStr(base, step));
+  });
+  $('#btn-report-current').addEventListener('click', () => changeReportSelection(S.reportType, S.today));
+
+  $('#report-editor').addEventListener('input', (e) => {
+    S.reportText = e.target.value;
+    S.reportDirty = true;
+    renderReportSection();
+  });
+
+  $('#btn-save-report').addEventListener('click', () => saveCurrentReport());
+
+  $('#btn-review-report').addEventListener('click', async () => {
+    if (!S.reportDraft) return;
+    if (S.reportDirty && !(await saveCurrentReport({ silent: true }))) return;
+    const reviewed = !Boolean(S.reportDraft.reviewedAt);
+    const res = await api.invoke('adw:report-draft:review', {
+      type: S.reportDraft.type,
+      date: S.reportDraft.periodStart,
+      reviewed,
+    });
+    if (!res || !res.ok) {
+      toast((res && res.error) || '更新审核状态失败', 'error');
+      return;
+    }
+    S.reportDraft = res.draft;
+    S.reportSources = res.sources;
+    renderReportSection();
+    toast(reviewed ? '已标记为已审核，可复制或导出后自行提交' : '已取消审核标记');
+  });
 
   $('#btn-copy-report').addEventListener('click', async () => {
-    const report = S.boot && S.boot.viewDateReport;
-    if (!report) return;
-    const res = await api.invoke('adw:clipboard:write', { text: report.markdown });
-    if (res && res.ok) toast('已复制 Markdown 到剪贴板');
+    const text = $('#report-editor').value;
+    if (!text.trim()) {
+      toast('正文为空，无法复制', 'error');
+      return;
+    }
+    const res = await api.invoke('adw:clipboard:write', { text });
+    if (res && res.ok) toast(`已复制正文到剪贴板${S.reportDirty ? '（含未保存修改）' : ''}，请自行提交`);
     else toast('复制失败', 'error');
   });
 
   $('#btn-export-report').addEventListener('click', async () => {
-    const res = await api.invoke('adw:report:export', { date: S.viewDate });
-    if (res && res.ok) toast(`已导出：${res.path}`);
-    else if (res && !res.canceled) toast(res.error || '导出失败', 'error');
+    if (!S.reportDraft) return;
+    if (S.reportDirty && !(await saveCurrentReport({ silent: true }))) return;
+    const res = await api.invoke('adw:report-draft:export', {
+      type: S.reportDraft.type,
+      date: S.reportDraft.periodStart,
+    });
+    if (res && res.ok) toast(`已导出：${res.path}，请自行提交`);
+    else if (res && !res.canceled) toast((res && res.error) || '导出失败', 'error');
   });
 
   $('#btn-regen-report').addEventListener('click', async () => {
-    const res = await api.invoke('adw:report:regenerate', { date: S.viewDate });
-    if (res && res.ok) {
-      toast('已按当前记录刷新日报');
-      await refresh();
-    } else {
-      toast((res && res.error) || '刷新失败', 'error');
+    if (!S.reportDraft) return;
+    if ((S.reportDirty || S.reportDraft.edited || S.reportDraft.reviewedAt)
+      && !window.confirm('重新生成会覆盖当前草稿正文，并重置审核状态。确定继续吗？')) return;
+    const res = await api.invoke('adw:report-draft:generate', {
+      type: S.reportDraft.type,
+      date: S.reportDraft.periodStart,
+    });
+    if (!res || !res.ok) {
+      toast((res && res.error) || '重新生成失败', 'error');
+      return;
     }
+    S.reportDraft = res.draft;
+    S.reportSources = res.sources;
+    S.reportText = res.draft.markdown;
+    S.reportDirty = false;
+    renderReportSection();
+    toast('已按最新记录重新生成草稿，请审核后提交');
   });
 
   // ---------- 设置 ----------
@@ -302,6 +456,7 @@
     S.review = null;
     $('#review-overlay').hidden = true;
     await refresh();
+    if (S.tab === 'report' && !S.reportDirty) await loadReportDraft({ force: true });
   }
 
   function renderReview() {
@@ -469,12 +624,13 @@
   // 调试 / 冒烟测试用
   window.__adwDebug = {
     setTab: async (tab) => {
-      setTab(tab);
+      await setTab(tab);
       await refresh();
     },
     openReview,
     closeReview,
     refresh,
+    loadReportDraft: () => loadReportDraft({ force: true }),
     getState: () => ({ tab: S.tab, today: S.today, viewDate: S.viewDate, boot: S.boot, review: S.review }),
   };
 

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { isDateStr, toDateStr } from '../../shared/dates.js';
 import { STATUSES } from '../store.js';
 import { regenerateReport } from './report.js';
+import { refreshPristineDailyDraft } from './report-draft.js';
 
 export function cleanText(value, max = 300) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -96,7 +97,10 @@ export function updateTask(state, id, patch, now = Date.now()) {
   task.updatedAt = now;
 
   const synced = syncReviewSnapshot(state, task, now);
-  if (synced) regenerateReport(state, task.decidedOn, now);
+  if (synced) {
+    regenerateReport(state, task.decidedOn, now);
+    refreshPristineDailyDraft(state, task.decidedOn, now);
+  }
 
   return { ok: true, task };
 }

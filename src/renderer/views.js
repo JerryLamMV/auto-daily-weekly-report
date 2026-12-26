@@ -215,16 +215,76 @@
     }
   };
 
-  ADW.renderReport = function (report) {
-    ADW.$('#report-md').textContent = report.markdown || '';
+  ADW.renderReportView = function ({ draft, sources, dirty, loading, editorText, reportType }) {
+    for (const btn of ADW.$$('[data-report-type]')) {
+      btn.classList.toggle('active', btn.dataset.reportType === reportType);
+    }
+
     const pill = ADW.$('#report-status');
-    if (report.confirmed) {
-      pill.textContent = `已核对${report.confirmedAt ? ` · ${ADW.fmtClock(report.confirmedAt)}` : ''}`;
-      pill.className = 'pill pill-confirmed';
+    if (draft && draft.reviewedAt) {
+      pill.textContent = dirty ? '已审核 · 有未保存修改' : `已审核 · ${ADW.fmtClock(draft.reviewedAt)}`;
+      pill.className = `pill ${dirty ? 'pill-draft' : 'pill-confirmed'}`;
     } else {
-      pill.textContent = '草稿 · 尚未核对';
+      pill.textContent = '草稿 · 待审核';
       pill.className = 'pill pill-draft';
     }
+    ADW.$('#report-dirty-badge').hidden = !dirty;
+
+    const reviewBtn = ADW.$('#btn-review-report');
+    reviewBtn.textContent = draft && draft.reviewedAt ? '取消审核标记' : '标记已审核';
+    reviewBtn.className = `btn ${draft && draft.reviewedAt ? 'ghost' : 'primary'}`;
+    reviewBtn.disabled = !draft || loading;
+    ADW.$('#btn-save-report').disabled = !draft || loading;
+    ADW.$('#btn-regen-report').disabled = !draft || loading;
+
+    const editor = ADW.$('#report-editor');
+    if (editor.value !== editorText) editor.value = editorText || '';
+
+    if (!draft) {
+      ADW.$('#report-meta').textContent = loading ? '正在生成草稿…' : '';
+      ADW.$('#report-period-label').textContent = '';
+      ADW.$('#report-sources').innerHTML = '<div class="empty">正在汇总本期工作素材…</div>';
+      return;
+    }
+
+    ADW.$('#report-period-label').textContent = draft.type === 'weekly'
+      ? `周期：${draft.periodStart} 至 ${draft.periodEnd}`
+      : `日期：${draft.periodStart}`;
+    ADW.$('#report-meta').textContent = `更新于 ${ADW.fmtClock(draft.updatedAt)} · ${draft.edited ? '手动修改已保存' : '规则自动生成'}`;
+
+    if (!sources) {
+      ADW.$('#report-sources').innerHTML = '';
+      return;
+    }
+    const isWeekly = draft.type === 'weekly';
+    const reviewLine = isWeekly
+      ? `本周已汇总 ${sources.elapsedDays} 天（含今天），完成收工核对 ${sources.reviewedDays} 天`
+      : `收工核对：${sources.reviewedDays ? '已核对' : '未核对（草稿使用当前任务状态）'}`;
+
+    const capturesHTML = sources.captures.length
+      ? sources.captures.map((c) => `<div class="source-capture">
+          <div class="muted small">${esc(c.date.slice(5))} ${esc(c.clock)}
+            ${c.kind === 'done' ? '<span class="tag ok">完成结果</span>' : '<span class="tag">进展</span>'}
+            ${c.taskTitle ? `<span class="tag primary">${esc(ADW.truncate(c.taskTitle, 14))}</span>` : '<span class="tag warn">未关联任务</span>'}
+          </div>
+          <div class="source-capture-text">${esc(c.text)}</div>
+        </div>`).join('')
+      : '<div class="muted small source-empty">本期没有手动补记；可用 Ctrl+Shift+J 补记关键成果。</div>';
+
+    const activitiesHTML = sources.topActivities.length
+      ? sources.topActivities.map((a) => `<div class="source-activity">
+          <span class="source-activity-title" title="${esc(a.title)}">${esc(a.title)}</span>
+          <span class="muted small">${esc(a.app)} · ${esc(ADW.fmtDur(a.sec))}</span>
+        </div>`).join('')
+      : '<div class="muted small source-empty">本期没有可展示的窗口活动汇总。</div>';
+
+    ADW.$('#report-sources').innerHTML = `
+      <div class="source-summary">${esc(reviewLine)}</div>
+      <p class="muted small">窗口活动按窗口标题聚合，只作核对线索；未关联任务的补记与高时长未匹配活动会尝试写入「其他工作」，请审核删减。</p>
+      <h4>手动补记（${sources.captures.length}）</h4>
+      <div class="source-list">${capturesHTML}</div>
+      <h4>主要窗口活动（总记录 ${esc(ADW.fmtDur(sources.totalActivitySec))}）</h4>
+      <div class="source-list">${activitiesHTML}</div>`;
   };
 
   ADW.fillSettings = function (settings, info) {

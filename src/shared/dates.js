@@ -31,6 +31,18 @@ export function diffDays(a, b) {
   return Math.round((parseDate(a).getTime() - parseDate(b).getTime()) / 86400000);
 }
 
+// 周一为一周起点（周日归到刚过去的这一周）
+export function startOfWeek(dateStr) {
+  const day = parseDate(dateStr).getDay();
+  const offset = day === 0 ? -6 : 1 - day;
+  return addDays(dateStr, offset);
+}
+
+export function weekRange(dateStr) {
+  const start = startOfWeek(dateStr);
+  return { start, end: addDays(start, 6) };
+}
+
 export function formatClock(ts) {
   const d = new Date(ts);
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;

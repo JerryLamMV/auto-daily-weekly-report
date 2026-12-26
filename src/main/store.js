@@ -44,6 +44,7 @@ export function defaultState() {
     activities: [],
     reviews: {},
     reports: {},
+    reportDrafts: {},
   };
 }
 
@@ -74,8 +75,9 @@ function normalizeState(data) {
     tasks: Array.isArray(data.tasks) ? data.tasks : [],
     captures: Array.isArray(data.captures) ? data.captures : [],
     activities: Array.isArray(data.activities) ? data.activities : [],
-    reviews: data.reviews && typeof data.reviews === 'object' ? data.reviews : {},
-    reports: data.reports && typeof data.reports === 'object' ? data.reports : {},
+    reviews: data.reviews && typeof data.reviews === 'object' && !Array.isArray(data.reviews) ? data.reviews : {},
+    reports: data.reports && typeof data.reports === 'object' && !Array.isArray(data.reports) ? data.reports : {},
+    reportDrafts: data.reportDrafts && typeof data.reportDrafts === 'object' && !Array.isArray(data.reportDrafts) ? data.reportDrafts : {},
   };
 }
 

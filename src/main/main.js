@@ -1,7 +1,7 @@
 // Electron 主进程：窗口、托盘、全局快捷键、后台活动采样与 IPC 装配。
 // 业务规则都在 ./logic/*.js（纯逻辑、可单测），这里只做胶水。
 
-import { app, BrowserWindow, Tray, Menu, globalShortcut, powerMonitor, nativeImage } from 'electron';
+import { app, BrowserWindow, Tray, Menu, globalShortcut, powerMonitor, nativeImage, clipboard, dialog } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -374,6 +374,10 @@ async function runSmoke() {
     await shot('02-timeline.png');
     await wc.executeJavaScript("window.__adwDebug.setTab('report')");
     await delay(500);
+    const initialDraft = await wc.executeJavaScript("document.querySelector('#report-editor')?.value || ''");
+    if (!initialDraft.includes('# 日报 · ') || !initialDraft.includes('## 明日计划')) {
+      smokeErrors.push('日报草稿未自动生成');
+    }
     await shot('03-report.png');
     await wc.executeJavaScript("window.__adwDebug.setTab('settings')");
     await delay(400);
@@ -397,14 +401,62 @@ async function runSmoke() {
     await shot('06-today-confirmed.png');
     await wc.executeJavaScript("window.__adwDebug.setTab('report')");
     await delay(600);
-    const reportText = await wc.executeJavaScript("document.querySelector('#report-md')?.textContent || ''");
-    console.log('[smoke] report confirmed:', reportText.includes('已核对') || reportText.includes('今日完成'), '| has 明日计划:', reportText.includes('## 明日计划'));
+    const reportText = await wc.executeJavaScript("document.querySelector('#report-editor')?.value || ''");
+    console.log('[smoke] report draft synced:', reportText.includes('## 今日完成'), '| has 明日计划:', reportText.includes('## 明日计划'));
     await shot('07-report-confirmed.png');
+
+    // 周报草稿：切换类型 → 手动修改 → 保存 → 标记已审核
+    await wc.executeJavaScript("document.querySelector('[data-report-type=\"weekly\"]')?.click()");
+    await delay(600);
+    const weeklyDraft = await wc.executeJavaScript("document.querySelector('#report-editor')?.value || ''");
+    if (!weeklyDraft.includes('# 周报 · ') || !weeklyDraft.includes('## 本周完成') || !weeklyDraft.includes('## 下周计划')) {
+      smokeErrors.push('周报草稿未自动生成或缺少关键章节');
+    }
+    await shot('08-weekly-draft.png');
+    await wc.executeJavaScript(`(() => {
+      const editor = document.querySelector('#report-editor');
+      editor.value += '\\n- 冒烟测试补充事项';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#btn-save-report').click();
+    })()`);
+    await delay(500);
+    await wc.executeJavaScript("document.querySelector('#btn-review-report')?.click()");
+    await delay(500);
+    const weeklyReviewed = await wc.executeJavaScript(`({
+      text: document.querySelector('#report-editor')?.value || '',
+      pill: document.querySelector('#report-status')?.textContent || '',
+      dirtyHidden: document.querySelector('#report-dirty-badge')?.hidden
+    })`);
+    if (!weeklyReviewed.text.includes('冒烟测试补充事项') || !weeklyReviewed.pill.includes('已审核') || !weeklyReviewed.dirtyHidden) {
+      smokeErrors.push(`草稿保存/审核流程未生效：${JSON.stringify(weeklyReviewed)}`);
+    }
+    await shot('09-weekly-reviewed.png');
+
+    await wc.executeJavaScript("document.querySelector('#btn-copy-report')?.click()");
+    await delay(300);
+    const clipboardText = await clipboard.readText();
+    if (!clipboardText.includes('冒烟测试补充事项')) smokeErrors.push('复制正文未写入剪贴板');
+
+    const exportPath = path.join(dataDir, 'weekly-export.md');
+    const originalShowSaveDialog = dialog.showSaveDialog;
+    try {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: exportPath });
+      const exportResult = await wc.executeJavaScript(`window.adw.invoke('adw:report-draft:export', { type: 'weekly', date: '${toDateStr(new Date())}' })`);
+      const exportedText = fs.existsSync(exportPath) ? fs.readFileSync(exportPath, 'utf8') : '';
+      if (!exportResult || !exportResult.ok || exportedText !== weeklyReviewed.text) {
+        smokeErrors.push(`导出报告草稿失败：${JSON.stringify(exportResult)}`);
+      }
+    } catch (err) {
+      smokeErrors.push(`导出报告草稿异常：${err.message}`);
+    } finally {
+      dialog.showSaveDialog = originalShowSaveDialog;
+    }
+
     await wc.executeJavaScript("window.__adwDebug.setTab('timeline')");
     await delay(500);
     await wc.executeJavaScript('window.scrollTo(0, document.body.scrollHeight)');
     await delay(400);
-    await shot('08-timeline-blocks.png');
+    await shot('10-timeline-blocks.png');
     await wc.executeJavaScript('window.scrollTo(0, 0)');
 
     if (!summary || !summary.includes('项完成')) smokeErrors.push('今日摘要未渲染');

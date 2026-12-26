@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, diffDays, formatDuration, formatMinutes, isDateStr, toDateStr } from '../src/shared/dates.js';
+import { addDays, diffDays, formatDuration, formatMinutes, isDateStr, startOfWeek, toDateStr, weekRange } from '../src/shared/dates.js';
 
 test('toDateStr 使用本地日期', () => {
   const d = new Date(2026, 5, 11, 23, 30);
@@ -20,6 +20,13 @@ test('isDateStr 校验', () => {
   assert.equal(isDateStr('2026-02-30'), false);
   assert.equal(isDateStr('2026-6-1'), false);
   assert.equal(isDateStr(null), false);
+});
+
+test('周区间以周一为起点、周日为终点，支持跨年跨月', () => {
+  assert.equal(startOfWeek('2026-06-15'), '2026-06-15');
+  assert.equal(startOfWeek('2026-06-21'), '2026-06-15');
+  assert.deepEqual(weekRange('2026-01-01'), { start: '2025-12-29', end: '2026-01-04' });
+  assert.deepEqual(weekRange('2026-03-01'), { start: '2026-02-23', end: '2026-03-01' });
 });
 
 test('时长格式化', () => {

@@ -18,7 +18,7 @@
     <nav class="tabs" id="tabs">
       <button type="button" class="tab active" data-tab="today">今天</button>
       <button type="button" class="tab" data-tab="timeline">时间线</button>
-      <button type="button" class="tab" data-tab="report">日报</button>
+      <button type="button" class="tab" data-tab="report">报告草稿</button>
       <button type="button" class="tab" data-tab="settings">设置</button>
     </nav>
     <div class="top-actions">
@@ -65,23 +65,53 @@
       <div class="card" id="timeline-blocks"></div>
     </section>
 
-    <!-- 日报 -->
+    <!-- 报告草稿 -->
     <section id="view-report" class="view" hidden>
       <div class="view-head">
         <div>
-          <h2>日报</h2>
-          <p class="muted small">未核对时是草稿；点击“收工核对”确认后，日报按你的确认结果生成。</p>
-        </div>
-        <div class="row">
-          <input type="date" id="report-date" />
-          <span id="report-status" class="pill"></span>
-          <button type="button" id="btn-copy-report" class="btn ghost">复制 Markdown</button>
-          <button type="button" id="btn-export-report" class="btn ghost">导出 .md</button>
-          <button type="button" id="btn-regen-report" class="btn ghost">刷新</button>
+          <h2>报告草稿</h2>
+          <p class="muted small">半自动生成日报与周报草稿；直接修改正文并核对参考素材，确认无误后标记“已审核”，再自行复制或导出提交。</p>
         </div>
       </div>
-      <div class="card">
-        <pre id="report-md" class="report-md"></pre>
+      <div class="card report-toolbar">
+        <div class="row report-toolbar-top">
+          <div class="seg report-kind-switch">
+            <button type="button" data-report-type="daily" class="active">日报草稿</button>
+            <button type="button" data-report-type="weekly">周报草稿</button>
+          </div>
+          <div class="row report-period-nav">
+            <button type="button" id="btn-report-prev" class="btn ghost small" title="上一周期">‹</button>
+            <input type="date" id="report-date" />
+            <button type="button" id="btn-report-next" class="btn ghost small" title="下一周期">›</button>
+            <button type="button" id="btn-report-current" class="btn ghost small">回到本期</button>
+          </div>
+          <span id="report-period-label" class="muted small"></span>
+          <div class="spacer"></div>
+          <span id="report-status" class="pill pill-draft">草稿 · 待审核</span>
+          <span id="report-dirty-badge" class="tag warn" hidden>有未保存修改</span>
+        </div>
+        <div class="row report-actions">
+          <button type="button" id="btn-regen-report" class="btn ghost">重新生成</button>
+          <button type="button" id="btn-save-report" class="btn ghost">保存草稿</button>
+          <button type="button" id="btn-review-report" class="btn primary">标记已审核</button>
+          <button type="button" id="btn-copy-report" class="btn ghost">复制正文</button>
+          <button type="button" id="btn-export-report" class="btn ghost">导出 .md</button>
+          <span id="report-meta" class="muted small"></span>
+        </div>
+      </div>
+      <div class="report-layout">
+        <div class="card report-editor-card">
+          <div class="row report-editor-head">
+            <h3>草稿正文（可直接编辑，支持 Markdown）</h3>
+            <span class="muted small">保存修改后需重新确认审核状态</span>
+          </div>
+          <textarea id="report-editor" class="report-editor" spellcheck="false" aria-label="报告草稿正文"></textarea>
+          <p class="muted small report-submit-hint">本工具不会替你提交报告。审核完成后，点击「复制正文」粘贴到公司日报/周报系统，或导出 .md 文件。</p>
+        </div>
+        <aside class="card report-sources-card">
+          <h3>核对参考（不随正文复制）</h3>
+          <div id="report-sources"></div>
+        </aside>
       </div>
     </section>
 
@@ -90,7 +120,7 @@
       <div class="view-head">
         <div>
           <h2>设置</h2>
-          <p class="muted small">数据只保存在本机；状态建议与日报草稿 v0.1 使用本地规则生成，不联网、不上传。</p>
+          <p class="muted small">数据只保存在本机；状态建议与日报/周报草稿使用本地规则生成，不联网、不上传。</p>
         </div>
       </div>
       <div class="grid-2">
