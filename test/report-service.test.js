@@ -362,7 +362,7 @@ test('打开已有草稿与新生成周报都附带变化列表', async (t) => {
     assert.deepEqual((await h.service.regenerateReportDraft('daily', '2026-12-22')).changes, []);
   });
 
-  await t.test('打开已有日报：只采集并检测变化，正文、审核时间和导出内容都不变', async () => {
+  await t.test('打开已有日报无需采集，单独查询来源变化时保留正文、审核时间和导出内容', async () => {
     const h = harness({ commits: { '2026-12-21': [oldCommit, newCommit] }, drafts: { 'daily:2026-12-21': mondayBeforeNewCommit() } });
     const reviewed = { ...h.state.reportDrafts['daily:2026-12-21'], reviewedAt: NOW - 4000 };
     h.state.reportDrafts['daily:2026-12-21'] = reviewed;
@@ -372,7 +372,10 @@ test('打开已有草稿与新生成周报都附带变化列表', async (t) => {
     const opened = await h.service.getOrCreateReportDraft('daily', '2026-12-21');
     assert.equal(opened.created, false);
     assert.equal(opened.draft, h.state.reportDrafts['daily:2026-12-21']);
-    assert.deepEqual(opened.changes, [{ date: '2026-12-21', repoId: 'r1', kind: 'commits', added: 1, removed: 0 }]);
+    assert.equal(h.collectCount(), 0);
+    assert.equal(opened.checkChanges, true);
+    const changes = await h.service.checkSourceChanges('daily', '2026-12-21', opened.draft.revision);
+    assert.deepEqual(changes, [{ date: '2026-12-21', repoId: 'r1', kind: 'commits', added: 1, removed: 0 }]);
     assert.equal(h.collectCount(), 1);
     assert.equal(h.written.length, 0);
     assert.deepEqual(h.state.reportDrafts['daily:2026-12-21'], before);
@@ -385,10 +388,12 @@ test('打开已有草稿与新生成周报都附带变化列表', async (t) => {
   await t.test('没有变化时列表为空；仓库已全部移除时不采集', async () => {
     const h = harness({ commits: { '2026-12-21': [oldCommit] }, drafts: { 'daily:2026-12-21': mondayBeforeNewCommit() } });
     const opened = await h.service.getOrCreateReportDraft('daily', '2026-12-21');
-    assert.deepEqual(opened.changes, []);
+    assert.deepEqual(await h.service.checkSourceChanges(opened.draft.type, opened.draft.periodStart, opened.draft.revision), []);
+    assert.equal(h.collectCount(), 1);
+    assert.deepEqual(await h.service.checkSourceChanges('daily', '2026-12-21', 'old-revision'), []);
     assert.equal(h.collectCount(), 1);
     h.state.settings.reportRepos = [];
-    assert.deepEqual((await h.service.getOrCreateReportDraft('daily', '2026-12-21')).changes, []);
+    assert.deepEqual(await h.service.checkSourceChanges(opened.draft.type, opened.draft.periodStart, opened.draft.revision), []);
     assert.equal(h.collectCount(), 1);
   });
 });

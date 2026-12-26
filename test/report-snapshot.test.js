@@ -264,6 +264,21 @@ test('只允许编辑文本和新增手动条目', async (t) => {
     }
   });
 
+  await t.test('忽略新增空手动条目，已有条目清空时指出是哪一条', () => {
+    const daily = dailyA();
+    const [first, second] = daily.items;
+    const blank = { repoId: 'r1', text: '  ' };
+    const edited = edit(daily, [{ id: first.id, text: '已修改' }, blank, second]);
+    assert.deepEqual(edited.items.map(({ id }) => id), [first.id, second.id]);
+    assert.equal(edited.items[0].text, '已修改');
+    assert.equal(edit(daily, [...daily.items, blank]), daily);
+    assert.throws(() => edit(daily, [first, blank, { id: second.id, text: ' ' }]), {
+      code: 'invalid-items',
+      itemIndex: 2,
+    });
+    assert.throws(() => edit(daily, [first, { ...blank, repoId: 'unknown' }]), { code: 'invalid-source' });
+  });
+
   await t.test('单条 200 字符、总数 200 条是上限，两侧都卡住', () => {
     const daily = dailyA();
     assert.equal(edit(daily, [{ ...daily.items[0], text: '字'.repeat(200) }]).items[0].text.length, 200);

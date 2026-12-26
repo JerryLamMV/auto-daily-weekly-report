@@ -12,7 +12,12 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 // 只有固定的错误码和本地短消息的错误才能回给渲染层；其它异常原样抛出
 const isSafe = (err) => err instanceof ReportDraftError || err instanceof ReportServiceError;
 const fail = (err) => {
-  if (isSafe(err)) return { ok: false, error: err.message, code: err.code };
+  if (isSafe(err)) return {
+    ok: false,
+    error: err.message,
+    code: err.code,
+    ...(Number.isInteger(err.itemIndex) ? { itemIndex: err.itemIndex } : {}),
+  };
   throw err;
 };
 
@@ -68,8 +73,11 @@ export function createReportActions({ service, getState, writeDraft, clock = Dat
   const reviewed = (payload) => requireReviewed(requireStored(payload), payload?.revision);
 
   return {
-    /** 草稿不存在则生成；已存在时原样返回并附上来源变化。 */
+    /** 草稿不存在则生成；已存在时原样返回，由界面另行查来源变化。 */
     get: (payload) => settle(() => service.getOrCreateReportDraft(payload?.type, payload?.date)),
+    changes: (payload) => settle(async () => ({
+      changes: await service.checkSourceChanges(payload?.type, payload?.date, payload?.revision),
+    })),
     /** 强制重新生成并覆盖。曾编辑或已审核时由界面先确认。 */
     generate: (payload) => settle(() => service.regenerateReportDraft(payload?.type, payload?.date)),
 

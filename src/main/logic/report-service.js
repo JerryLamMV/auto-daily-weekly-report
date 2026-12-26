@@ -24,8 +24,7 @@ const datesBetween = (start, end) => {
 const usable = (draft) => Boolean(draft) && typeof draft.revision === 'string' && Array.isArray(draft.items);
 
 /**
- * 创建报告生成服务，返回 { getOrCreateReportDraft, regenerateReportDraft }，都接收 (type, date)，
- * 异步返回 { draft, created, changes }。
+ * 读取、生成草稿和检查来源变化。已有草稿的读取无需采集，调用方可另行检查其来源。
  * collect 同 collectCommits；writeDraft(draft) 同步落盘，失败抛错；progress({ key, message, step?, total? }) 报告进度。
  */
 export function createReportService({ getState, collect, fetchImpl, writeDraft, progress = () => {}, clock = Date.now }) {
@@ -151,7 +150,7 @@ export function createReportService({ getState, collect, fetchImpl, writeDraft, 
     return { ...result, changes: detectChanges(result.draft, collected, getState().reportDrafts, today, repos) };
   }
 
-  async function normalize(type, date) {
+  function normalize(type, date) {
     const period = resolveReportPeriod(type, date);
     if (!period) throw new ReportServiceError('invalid-period');
     return period;
@@ -161,25 +160,27 @@ export function createReportService({ getState, collect, fetchImpl, writeDraft, 
   ));
 
   return {
-    /**
-     * 草稿不存在时生成；已存在则原样返回（旧稿在仓库移除后仍可查阅），只重新做一次本地采集来检测来源变化，
-     * 正文、来源快照和审核状态都不动。
-     */
+    /** 草稿不存在时生成；已有草稿直接返回保存的快照。 */
     async getOrCreateReportDraft(type, date) {
-      const period = await normalize(type, date);
+      const period = normalize(type, date);
       const existing = stored(reportDraftKey(period.type, period.periodStart));
-      if (!existing) return run(period, false);
+      return existing ? { draft: existing, created: false, changes: [], checkChanges: true } : run(period, false);
+    },
+    async checkSourceChanges(type, date, revision) {
+      const period = normalize(type, date);
+      const draft = stored(reportDraftKey(period.type, period.periodStart));
+      if (!draft || draft.revision !== revision) return [];
       const settings = getState().settings || {};
       const repos = settings.reportRepos || [];
       const today = toDateStr(new Date(clock()));
-      if (!repos.length || period.periodStart > today) return { draft: existing, created: false, changes: [] };
-      const end = period.type === 'daily' ? period.periodStart : period.periodEnd;
+      if (!repos.length || period.periodStart > today) return [];
+      const end = period.periodEnd;
       const collected = await collect(repos, settings.reportAuthors || [], { start: period.periodStart, end: end < today ? end : today });
-      return { draft: existing, created: false, changes: detectChanges(existing, collected, getState().reportDrafts, today, repos) };
+      return detectChanges(draft, collected, getState().reportDrafts, today, repos);
     },
     /** 强制重新生成并覆盖。曾编辑或已审核时由界面先确认。 */
     async regenerateReportDraft(type, date) {
-      return run(await normalize(type, date), true);
+      return run(normalize(type, date), true);
     },
   };
 }

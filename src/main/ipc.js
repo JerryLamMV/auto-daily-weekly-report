@@ -33,6 +33,7 @@ const SENSITIVE_CHANNELS = new Set([
   'adw:repo:pick',
   'adw:ai:test',
   'adw:report-draft:get',
+  'adw:report-draft:changes',
   'adw:report-draft:generate',
   'adw:report-draft:save',
   'adw:report-draft:review',
@@ -119,7 +120,7 @@ export function registerIpc(ctx) {
     notifyData(reason);
   };
 
-  handle('adw:bootstrap', async ({ date }) => {
+  handle('adw:bootstrap', ({ date }) => {
     const s = getState();
     const today = toDateStr(new Date());
     const viewDate = isDateStr(date) ? date : today;
@@ -133,7 +134,6 @@ export function registerIpc(ctx) {
       viewDate,
       // 不含 apiKey：渲染层只拿得到「是否已设置」和掩码
       settings: publicSettings(s.settings),
-      gitEmail: await globalGitEmail(),
       tracker: { paused: Boolean(s.settings.paused) },
       info: getInfo(),
       todayView,
@@ -227,13 +227,14 @@ export function registerIpc(ctx) {
   });
 
   // 选文件夹并确认是 git 工作树，返回归一后的仓库根；不是仓库时返回固定原因
-  handle('adw:repo:pick', async () => {
+  handle('adw:repo:pick', async ({ suggestAuthor }) => {
     const win = getMainWindow();
     const options = { title: '选择 git 仓库所在的文件夹', properties: ['openDirectory'] };
     const picked = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     if (picked.canceled || !picked.filePaths.length) return { ok: false, canceled: true };
     const { root, name } = await inspectRepo(picked.filePaths[0]);
-    return { ok: true, path: root, name };
+    const gitEmail = suggestAuthor === true ? await globalGitEmail() : null;
+    return { ok: true, path: root, name, gitEmail };
   });
 
   // 只发一句固定提示；Key 用这次输入的，不保存，也不返回模型回复
@@ -258,6 +259,7 @@ export function registerIpc(ctx) {
     writeFile: (file, data) => fs.promises.writeFile(file, data, 'utf8'),
   });
   handle('adw:report-draft:get', ({ type, date }) => reportActions.get({ type, date }));
+  handle('adw:report-draft:changes', ({ type, date, revision }) => reportActions.changes({ type, date, revision }));
   handle('adw:report-draft:generate', ({ type, date }) => reportActions.generate({ type, date }));
   handle('adw:report-draft:save', ({ type, date, revision, items }) => reportActions.save({ type, date, revision, items }));
   handle('adw:report-draft:review', ({ type, date, revision, reviewed }) => reportActions.review({ type, date, revision, reviewed: Boolean(reviewed) }));

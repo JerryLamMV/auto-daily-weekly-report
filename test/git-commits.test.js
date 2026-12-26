@@ -147,6 +147,31 @@ const restoreEnv = (key, value) => {
 
 // ---------- 测试 ----------
 
+test('各仓库并行读取，按配置顺序合并结果', async (t) => {
+  const ws = workspace(t);
+  const paths = ['one', 'two'].map((name) => path.join(ws.dir, name));
+  for (const repo of paths) fs.mkdirSync(repo);
+  const script = path.join(ws.dir, 'parallel-git.mjs');
+  fs.writeFileSync(script, `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const [, , , repo, command, arg] = process.argv;
+    if (command === 'rev-parse') {
+      console.log(arg === '--show-toplevel' ? repo : 'true');
+    } else if (command === 'log') {
+      fs.writeFileSync(path.join(repo, 'started'), '');
+      const peer = path.basename(repo) === 'one' ? 'two' : 'one';
+      while (!fs.existsSync(path.join(repo, '..', peer, 'started'))) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+  `);
+  const repos = paths.map((repo, index) => ({ id: String(index), name: path.basename(repo), path: repo }));
+  const result = await collectCommits(repos, [], RANGE, { gitBin: [process.execPath, script], timeoutMs: 3000 });
+  assert.deepEqual(result.repos, repos.map((repo) => ({ ...repo, error: null })));
+  assert.deepEqual(result.byDate, {});
+});
+
 test('按作者日遍历乱序历史', async (t) => {
   const ws = workspace(t);
   const h = buildHistory(ws);

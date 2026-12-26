@@ -367,9 +367,14 @@
     const daily = draft.type === 'daily';
     const notice = draft.notice || {};
     const input = daily ? (draft.commits || []).length : notice.inputDailyItems || 0;
-    const dropped = (notice.droppedNoSource || 0) + (notice.droppedInvalidRef || 0);
+    const noSource = notice.droppedNoSource || 0;
+    const invalidRefs = notice.droppedInvalidRef || 0;
+    const drops = [
+      ...(noSource ? [`丢弃 ${noSource} 条无来源条目`] : []),
+      ...(invalidRefs ? [`剔除 ${invalidRefs} 个无效引用`] : []),
+    ];
     headline.textContent = draft.generatedBy === 'llm'
-      ? `由 ${draft.model} 总结 · ${input} ${daily ? '个提交' : '条日报条目'} → ${draft.items.length} 条${dropped ? ` · 剔除 ${dropped} 条指不到真实来源的内容` : ''}`
+      ? [`由 ${draft.model} 总结 · ${input} ${daily ? '个提交' : '条日报条目'} → ${draft.items.length} 条`, ...drops].join(' · ')
       : draft.generatedBy === 'rules'
         ? `按本地规则整理 · ${input} ${daily ? '个提交' : '条日报条目'} → ${draft.items.length} 条`
         : '没有可整理的提交';
@@ -380,7 +385,7 @@
     }
     const missing = (notice.missingRepoIds || []).map((id) => repoName(draft, id));
     if (missing.length) lines.push({ tone: 'warn', text: `以下项目没有拿到模型结果，请手动补充或重新生成：${missing.join('、')}` });
-    if (dropped) lines.push({ tone: '', text: `剔除了 ${dropped} 条指不到真实提交的内容，没有写入草稿。` });
+    if (drops.length) lines.push({ tone: '', text: `${drops.join('，')}。` });
     const unfed = daily ? notice.unfedCommits || 0 : notice.unfedDailyItems || 0;
     if (unfed) lines.push({ tone: '', text: `有 ${unfed} ${daily ? '个提交' : '条日报条目'}没有发送给模型（超出单次上限或清理后为空），右侧来源里仍能看到。` });
     if (notice.droppedOverLimit) lines.push({ tone: '', text: `有 ${notice.droppedOverLimit} 条内容因相似合并或超出条数上限没有单独列出。` });
@@ -484,7 +489,7 @@
   };
 
   // 状态胶囊、按钮、说明和右栏：输入文字时也会调用，不碰左栏的输入框
-  ADW.renderReportStatus = function ({ draft, items = [], changes = [], notes = [], dirty, loading, progress, reportType }) {
+  ADW.renderReportStatus = function ({ draft, items = [], changes = [], notes = [], dirty, saving, loading, progress, reportType }) {
     for (const btn of ADW.$$('[data-report-type]')) btn.classList.toggle('active', btn.dataset.reportType === reportType);
 
     const usable = usableDraft(draft);
@@ -507,10 +512,13 @@
 
     // §7.6：有未保存修改时不能标记审核、复制、导出；空草稿不能标记审核；只有已审核的已保存版本才能输出
     const empty = !items.length;
-    const lockOutput = !usable || Boolean(loading) || dirty || !reviewed;
-    ADW.$('#btn-regen-report').disabled = Boolean(loading) || !usable;
-    ADW.$('#btn-save-report').disabled = !usable || Boolean(loading) || !dirty;
-    ADW.$('#btn-review-report').disabled = !usable || Boolean(loading) || dirty || (!reviewed && empty);
+    const busy = Boolean(loading || saving);
+    const lockOutput = !usable || busy || dirty || !reviewed;
+    ADW.$('#btn-regen-report').disabled = busy || !usable;
+    const saveBtn = ADW.$('#btn-save-report');
+    saveBtn.disabled = !usable || busy || !dirty;
+    saveBtn.textContent = saving ? '保存中…' : '保存草稿';
+    ADW.$('#btn-review-report').disabled = !usable || busy || dirty || (!reviewed && empty);
     ADW.$('#btn-copy-report').disabled = lockOutput;
     ADW.$('#btn-export-report').disabled = lockOutput;
     const reviewBtn = ADW.$('#btn-review-report');
