@@ -13,7 +13,6 @@
     paused: false,
     settingsDirty: false,
     repos: [],
-    gitEmail: null,
     clearAiKey: false,
     review: null,
     reviewBusy: false,
@@ -22,9 +21,10 @@
     reportDate: ADW.localToday(),
     reportDraft: null, // 主进程保存的草稿
     reportItems: [], // 编辑副本
-    reportChanges: [], // 打开已有草稿时主进程返回的来源变化
+    reportChanges: [],
     reportNotes: [],
     reportDirty: false,
+    reportSaving: false,
     reportLoading: false,
     reportRequest: 0,
     reportProgress: '',
@@ -57,7 +57,6 @@
     S.boot = res;
     S.today = res.today;
     S.paused = Boolean(res.tracker && res.tracker.paused);
-    S.gitEmail = typeof res.gitEmail === 'string' ? res.gitEmail : null;
     if (!S.viewDate) S.viewDate = res.viewDate;
     renderAll();
   }
@@ -248,6 +247,7 @@
       changes: draft ? S.reportChanges : [],
       notes: draft ? S.reportNotes : [],
       dirty: Boolean(draft) && S.reportDirty,
+      saving: S.reportSaving,
       loading: S.reportLoading,
       progress: S.reportProgress,
       reportType: S.reportType,
@@ -277,7 +277,7 @@
     renderReportSection();
   }
 
-  // 每次进入都向主进程要一次：已有草稿会做本地采集并带回来源变化，不用界面缓存跳过
+  // 已有草稿先显示快照，后台检查来源变化。
   async function loadReportDraft() {
     const token = ++S.reportRequest;
     const reqType = S.reportType;
@@ -295,6 +295,16 @@
       return;
     }
     applyLoadedReport(res);
+    if (res.checkChanges) void refreshReportSources(res.draft, token);
+  }
+
+  async function refreshReportSources(draft, token) {
+    const res = await api.invoke('adw:report-draft:changes', {
+      type: draft.type, date: draft.periodStart, revision: draft.revision,
+    }).catch(() => null);
+    if (token !== S.reportRequest || currentReport()?.key !== draft.key || !res?.ok) return;
+    S.reportChanges = res.changes;
+    ADW.renderReportHeadline(reportProps());
   }
 
   function confirmDiscardReportChanges() {
@@ -314,30 +324,65 @@
 
   async function saveCurrentReport() {
     const draft = currentReport();
-    if (!draft) return false;
-    // 已有条目只提交文字（来源以主进程保存的为准）；新加的手动条目不带 ID，由主进程分配
-    const items = S.reportItems.map((item) => (item.id ? { id: item.id, text: item.text } : { repoId: item.repoId, text: item.text }));
-    const res = await api.invoke('adw:report-draft:save', { type: draft.type, date: draft.periodStart, revision: draft.revision, items });
+    if (!draft || S.reportSaving) return;
+    const blank = new Set(S.reportItems.filter((item) => !item.id && !item.text.trim()));
+    const submitted = S.reportItems.filter((item) => !blank.has(item));
+    // 已有条目只提交文字；新条目由主进程分配 ID。
+    const items = submitted.map((item) => (item.id ? { id: item.id, text: item.text } : { repoId: item.repoId, text: item.text }));
+    S.reportSaving = true;
+    ADW.renderReportStatus(reportProps());
+    const res = await api.invoke('adw:report-draft:save', { type: draft.type, date: draft.periodStart, revision: draft.revision, items })
+      .catch(() => null)
+      .finally(() => {
+        S.reportSaving = false;
+        ADW.renderReportStatus(reportProps());
+      });
+    const current = currentReport();
+    if (current?.key !== draft.key || current.revision !== draft.revision) return;
     if (!res || !res.ok) {
-      const stale = Boolean(res) && res.code === 'stale-revision';
-      toast(stale
-        ? '草稿已在别处更新，没有保存：你的修改还留在编辑框里，请先记下需要的内容，再重新打开这一期载入最新版本'
-        : (res && res.error) || '保存草稿失败', 'error');
-      return false;
+      let message = res?.error || '保存草稿失败';
+      if (res?.code === 'stale-revision') {
+        message = '草稿已在别处更新，没有保存：你的修改还留在编辑框里，请先记下需要的内容，再重新打开这一期载入最新版本';
+      }
+      const row = reportRow(submitted[res?.itemIndex]);
+      if (row) {
+        const group = row.closest('.report-group');
+        const position = [...group.querySelectorAll('.report-item')].indexOf(row) + 1;
+        message = `${group.querySelector('.report-group-name').textContent} 第 ${position} 条：${message}`;
+        row.querySelector('.report-item-text').focus();
+      }
+      toast(message, 'error');
+      return;
     }
-    if (currentReport() !== draft) return true; // 保存期间切换了周期：主进程已存好，不动当前页面
+    const active = document.activeElement;
+    const focused = active?.matches('#report-items .report-item-text')
+      ? S.reportItems[Number(active.closest('.report-item').dataset.index)] : null;
+    // 把保存后的 ID 和规范化文字写回提交时的条目，保留往返期间新改的文字和增删操作。
+    submitted.forEach((item, index) => {
+      const text = item.text === items[index].text ? res.draft.items[index].text : item.text;
+      Object.assign(item, res.draft.items[index], { text });
+    });
+    S.reportItems = S.reportItems.filter((item) => !blank.has(item) || item.text.trim());
     S.reportDraft = res.draft;
-    S.reportItems = cloneItems(res.draft.items);
-    S.reportDirty = false;
+    S.reportDirty = reportDirtyNow();
     renderReportSection();
-    toast('草稿已保存；修改后需要重新标记为已审核');
-    return true;
+    const input = reportRow(focused)?.querySelector('.report-item-text');
+    if (input && input !== active) {
+      input.focus();
+      input.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+    }
+    toast(S.reportDirty ? '草稿已保存，还有新修改待保存' : '草稿已保存');
+  }
+
+  function reportRow(item) {
+    const index = S.reportItems.indexOf(item);
+    return index < 0 ? null : $(`#report-items .report-item[data-index="${index}"]`);
   }
 
   // 输出（复制 / 导出）只针对当前已保存、已审核的版本，由主进程重新核验
   function outputRequest() {
     const draft = currentReport();
-    if (!draft || S.reportDirty) return null;
+    if (!draft || S.reportDirty || S.reportSaving) return null;
     return { type: draft.type, date: draft.periodStart, revision: draft.revision };
   }
 
@@ -391,11 +436,11 @@
     }
     // 「手动添加条目」在项目分组里，不在某一行内：新条目没有来源，保存时由主进程分配 ID
     if (btn.dataset.action === 'add-item') {
-      S.reportItems.push({ id: null, repoId: btn.dataset.repoId, text: '', origin: 'manual', sources: [] });
+      const item = { id: null, repoId: btn.dataset.repoId, text: '', origin: 'manual', sources: [] };
+      S.reportItems.push(item);
       S.reportDirty = true;
       renderReportSection();
-      const input = $('#report-items .report-item.is-new .report-item-text');
-      if (input) input.focus();
+      reportRow(item)?.querySelector('.report-item-text').focus();
       return;
     }
     const row = btn.closest('.report-item');
@@ -495,7 +540,9 @@
   });
 
   $('#btn-add-repo').addEventListener('click', async () => {
-    const picked = await api.invoke('adw:repo:pick', {});
+    const authors = $('#set-report-authors');
+    const suggestAuthor = S.repos.length === 0 && !authors.value.trim();
+    const picked = await api.invoke('adw:repo:pick', { suggestAuthor });
     if (!picked || !picked.ok) {
       if (picked && picked.error) toast(picked.error, 'error');
       return;
@@ -505,7 +552,7 @@
     S.settingsDirty = true;
     ADW.renderRepoList(S.repos);
     // 第一个仓库加进来时用本机 git 的全局邮箱预填作者，可以清空
-    if (first && S.gitEmail && !$('#set-report-authors').value.trim()) $('#set-report-authors').value = `${S.gitEmail}\n`;
+    if (first && picked.gitEmail && !authors.value.trim()) authors.value = `${picked.gitEmail}\n`;
   });
 
   $('#repo-list').addEventListener('input', (event) => {

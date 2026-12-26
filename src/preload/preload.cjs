@@ -21,6 +21,7 @@ const INVOKE = new Set([
   'adw:report:regenerate',
   'adw:report:export',
   'adw:report-draft:get',
+  'adw:report-draft:changes',
   'adw:report-draft:generate',
   'adw:report-draft:save',
   'adw:report-draft:review',

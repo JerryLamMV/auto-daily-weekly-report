@@ -13,17 +13,18 @@ const MESSAGES = {
   'invalid-payload': '保存内容不合法',
   'stale-revision': '草稿已更新，请重新载入',
   'invalid-source': '条目的来源不合法',
-  'invalid-items': '条目文字不合法',
+  'invalid-items': '条目不合法',
   'empty-draft': '空草稿不能标记为已审核',
   'not-reviewed': '请先保存并标记为已审核',
   'save-failed': '保存失败，请重试',
 };
 
 export class ReportDraftError extends Error {
-  constructor(code) {
-    super(MESSAGES[code]);
+  constructor(code, itemIndex, message = MESSAGES[code]) {
+    super(message);
     this.name = 'ReportDraftError';
     this.code = code;
+    if (itemIndex !== undefined) this.itemIndex = itemIndex;
   }
 }
 
@@ -63,11 +64,12 @@ function assertItemGrounded(draft, item) {
 }
 
 // 文字：去首尾空白后 1–200 个码点，不能有换行
-function itemText(value) {
-  if (typeof value !== 'string') throw new ReportDraftError('invalid-items');
-  const text = value.trim();
-  const length = lengthOf(text);
-  if (!length || length > ITEM_TEXT_MAX || /[\r\n]/.test(text)) throw new ReportDraftError('invalid-items');
+function itemText(value, index) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) throw new ReportDraftError('invalid-items', index, '请填写条目文字');
+  if (lengthOf(text) > ITEM_TEXT_MAX || /[\r\n]/.test(text)) {
+    throw new ReportDraftError('invalid-items', index, `条目文字不能超过 ${ITEM_TEXT_MAX} 字或包含换行`);
+  }
   return text;
 }
 
@@ -167,28 +169,31 @@ export function makeSnapshot(period, source, summary, now) {
 export function saveReportDraft(draft, payload, now) {
   if (!isObject(draft) || !isObject(payload) || !Array.isArray(payload.items)) throw new ReportDraftError('invalid-payload');
   checkRevision(draft, payload.revision);
-  if (payload.items.length > ITEMS_MAX) throw new ReportDraftError('invalid-items');
+  if (payload.items.length > ITEMS_MAX) throw new ReportDraftError('invalid-items', undefined, `草稿最多可保存 ${ITEMS_MAX} 条`);
   const stored = new Map(draft.items.map((item) => [item.id, item]));
   const knownRepos = new Set(draft.repos.map((repo) => repo.id));
   const seen = new Set();
 
-  const items = payload.items.map((entry) => {
-    const text = itemText(entry?.text);
+  const items = [];
+  for (const [index, entry] of payload.items.entries()) {
+    if (!isObject(entry)) throw new ReportDraftError('invalid-items', index);
     const existing = entry.id != null && entry.id !== '' ? stored.get(entry.id) : null;
     if (existing) {
-      if (seen.has(existing.id)) throw new ReportDraftError('invalid-items');
+      if (seen.has(existing.id)) throw new ReportDraftError('invalid-items', index);
       seen.add(existing.id);
       const changed = (entry.repoId !== undefined && entry.repoId !== existing.repoId)
         || (entry.origin !== undefined && entry.origin !== existing.origin)
         || (entry.sources !== undefined && !sameSourceList(entry.sources, existing.sources));
-      if (changed) throw new ReportDraftError('invalid-source');
-      return { ...existing, text };
+      if (changed) throw new ReportDraftError('invalid-source', index);
+      items.push({ ...existing, text: itemText(entry.text, index) });
+      continue;
     }
-    if (entry.id != null && entry.id !== '') throw new ReportDraftError('invalid-source'); // 不认识的条目 ID
+    if (entry.id != null && entry.id !== '') throw new ReportDraftError('invalid-source', index); // 不认识的条目 ID
     const manual = (entry.origin === undefined || entry.origin === 'manual') && (entry.sources === undefined || (Array.isArray(entry.sources) && entry.sources.length === 0));
-    if (!knownRepos.has(entry.repoId) || !manual) throw new ReportDraftError('invalid-source');
-    return { id: newItemId(), repoId: entry.repoId, text, origin: 'manual', sources: [] };
-  });
+    if (!knownRepos.has(entry.repoId) || !manual) throw new ReportDraftError('invalid-source', index);
+    if (typeof entry.text === 'string' && !entry.text.trim()) continue;
+    items.push({ id: newItemId(), repoId: entry.repoId, text: itemText(entry.text, index), origin: 'manual', sources: [] });
+  }
   for (const item of items) assertItemGrounded(draft, item);
   if (sameItems(items, draft.items)) return draft;
   return { ...draft, items, revision: newRevision(draft.type), updatedAt: now, edited: true, reviewedAt: null };

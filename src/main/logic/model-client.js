@@ -58,6 +58,13 @@ const requestBody = (model, messages, withFormat) => ({
   messages,
 });
 
+function echoesKey(key, body, content) {
+  if (key.length >= 8) return body.includes(key) || content.includes(key);
+  // 短占位值容易与普通内容重合，只识别单独回显或明确的 Bearer 凭据。
+  return content.trim() === key
+    || [...body.matchAll(/\bBearer[ \t]+([^\s"'\\]+)/gi)].some((match) => match[1] === key);
+}
+
 /**
  * 请求一次总结。system 是系统提示，payload 是 buildDailyInput / buildWeeklyInput 的 payload。
  * 成功返回 { ok: true, raw, usage }，raw 是模型消息文本；失败返回 { ok: false, reason }，reason 取
@@ -90,8 +97,7 @@ export async function requestSummary(ai, system, payload, fetchImpl) {
     return { ok: false, reason: 'bad-output' };
   }
   const content = parsed?.choices?.[0]?.message?.content;
-  // 结构不对、内容为空，或响应里出现了本次请求使用的 Key：整次作废
-  if (typeof content !== 'string' || !content.trim() || outcome.text.includes(ai.apiKey)) return { ok: false, reason: 'bad-output' };
+  if (typeof content !== 'string' || !content.trim() || echoesKey(ai.apiKey, outcome.text, content)) return { ok: false, reason: 'bad-output' };
   return {
     ok: true,
     raw: content,

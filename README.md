@@ -95,7 +95,7 @@ src/
   preload/preload.cjs        contextBridge 白名单 IPC
   renderer/                  无构建步骤的原生 HTML/CSS/JS 界面（含报告草稿工作台）
 test/                        node:test 单元测试
-scripts/                     make-icons.mjs、smoke.mjs
+scripts/                     make-icons.mjs、smoke.mjs、smoke-checks.mjs
 docs/                        PRD.md、技术方案.md
 ```
 

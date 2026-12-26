@@ -112,8 +112,7 @@
 
 - 添加仓库时校验：目录存在且 `git -C <path> rev-parse --is-inside-work-tree` 成功；不成功不加入，并返回原因（目录不存在 / 不是 git 仓库 / 找不到 git 命令）。路径可以是仓库内的任意子目录，保存时归一到仓库根。
 - `name` 必填，默认取目录名；长度 ≤ 40。
-- 第一个仓库加入且 `reportAuthors` 为空时，用 `git config --global user.email` 预填；用户可改、可清空。
-- `adw:bootstrap` 返回全局 git 邮箱（取不到返回 `null`），用于预填。
+- 选中第一个仓库且作者输入框为空时，才用 `git config --global user.email` 预填。用户可改、可清空。
 - 服务商预置只是 `baseUrl` + 推荐 `model` 的快捷填入（智谱 GLM、Moonshot Kimi、DeepSeek、OpenAI、Ollama 本地、自定义），地址都可手改。更换地址时按 7.9 重新绑定 Key。预设的具体地址由实现者查证后填写。
 
 ### 7.2 git 采集
@@ -325,9 +324,10 @@ Authorization: Bearer {apiKey}
 - 修改既有条目的文字保留来源和生成类型。新加的条目一律标为 `manual`。主进程按已存来源校验，不接受渲染层新增或替换证据。
 - `origin` 为 `llm` / `rules` 的条目必须至少有一个来源；`manual` 条目的 `sources` 必须为空。
 - `text` 去首尾空白后 1–200 字符；条目数 ≤ 200。
+- 保存时跳过刚添加的空白手动条目。已有条目校验失败时定位到对应项目和行。保存期间可以继续编辑，晚于提交的修改留待下次保存。
 - 对已被替换的 `revision` 拒绝保存或审核，提示重新载入。正文变更保存成功后写新 `revision`，设 `edited = true` 并清空 `reviewedAt`。
 
-**已有草稿与过期提示**：打开已存在的日报或周报时，只重新做本地采集、检测变化并展示提示。保留正文、来源快照和审核状态。
+**已有草稿与过期提示**：打开已存在的日报或周报时，先显示保存的快照，再在后台并行采集仓库、检测变化并展示提示。
 
 - 日报按仓库比较提交完整哈希集合，包括未发送给模型的提交。同数量的哈希替换、增加和删除都算变化。新读取失败的仓库提示「读取失败，无法确认变更」，不能把失败当成删除。
 - 周报比较从周一到今天每一天的采集结果和当前日报版本，覆盖生成时未引用、没有日报或尚未到来的日期。新增有提交的日期、日报新增或删除、版本变更都提示受影响日期。周报生成期间若日报被修改，保存生成时的版本并在查看时提示差异。
@@ -379,7 +379,8 @@ Authorization: Bearer {apiKey}
 
 | 通道 | 方向 | 说明 |
 | --- | --- | --- |
-| `adw:report-draft:get` `{type,date}` | invoke（异步） | 草稿不存在则生成。已有草稿返回快照及按日、仓库归类的变更或读取失败信息 |
+| `adw:report-draft:get` `{type,date}` | invoke（异步） | 草稿不存在则生成。已有草稿直接返回快照 |
+| `adw:report-draft:changes` `{type,date,revision}` | invoke（异步） | 另行检查指定快照的来源，返回按日、仓库归类的变更或读取失败信息 |
 | `adw:report-draft:generate` `{type,date}` | invoke（异步） | 强制重新生成并覆盖 |
 | `adw:report-draft:save` `{type,date,revision,items}` | invoke | 校验版本和来源并保存整份条目 |
 | `adw:report-draft:review` `{type,date,revision,reviewed}` | invoke | 对指定草稿版本标记或取消已审核 |
@@ -387,10 +388,10 @@ Authorization: Bearer {apiKey}
 | `adw:report-draft:export` `{type,date,revision}` | invoke | 校验审核状态，导出含来源快照附录的 `.md` |
 | `adw:report-progress` | main → renderer | `{ key, message, step?, total? }` 生成进度 |
 | `adw:clipboard:write` `{text}` | invoke | 沿用现有非草稿页面的纯文本复制 |
-| `adw:repo:pick` | invoke | 打开"选择文件夹"对话框，返回路径 |
+| `adw:repo:pick` `{suggestAuthor?}` | invoke | 选择并校验仓库，按需读取全局 Git 邮箱 |
 | `adw:ai:test` `{baseUrl, model, apiKey?}` | invoke（异步） | 向通过校验的地址发固定最小请求，返回状态、延迟或脱敏错误。只有地址与已保存绑定一致时可省略 `apiKey` |
 | `adw:settings:update` | invoke | 扩展支持 `reportRepos`、`reportAuthors`、`ai` |
-| `adw:bootstrap` | invoke | 增加 `gitEmail`；**`settings` 里不含 `apiKey`** |
+| `adw:bootstrap` | invoke | **`settings` 里不含 `apiKey`** |
 
 **服务地址和 Key**
 

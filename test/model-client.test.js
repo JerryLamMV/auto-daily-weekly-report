@@ -132,6 +132,15 @@ test('只向绑定地址发送并限制重试', async (t) => {
     assert.equal((await requestSummary(ready(), SYSTEM, PAYLOAD, elsewhere.fetchImpl)).reason, 'bad-output');
   });
 
+  await t.test('短占位 Key 与正常响应重合时仍保留总结', async () => {
+    const ai = ready({ apiKey: 'ok' });
+    const raw = '{"repos":[{"id":1,"items":[{"text":"修复 webhook 再返回 ok","commits":[1]}]}]}';
+    const normal = stub([completion(raw)]);
+    assert.equal((await requestSummary(ai, SYSTEM, PAYLOAD, normal.fetchImpl)).raw, raw);
+    const echo = stub([completion('{"repos":[]} /* Authorization: Bearer ok */')]);
+    assert.deepEqual(await requestSummary(ai, SYSTEM, PAYLOAD, echo.fetchImpl), { ok: false, reason: 'bad-output' });
+  });
+
   await t.test('模式、模型、地址、绑定不满足时不发请求', async () => {
     const cases = [
       [ready({ mode: 'rules' }), 'disabled'],
@@ -151,7 +160,7 @@ test('只向绑定地址发送并限制重试', async (t) => {
 
   await t.test('测试连接：用本次输入的 Key，只发固定提示，不返回模型回复', async () => {
     const { calls, fetchImpl } = stub([completion('MODEL-REPLY-TEXT-应保密')]);
-    const probe = await testConnection(ready({ mode: 'rules' }), form(), fetchImpl); // 未启用模型时也能测试
+    const probe = await testConnection(ready({ mode: 'rules' }), form({ reportRepos: PAYLOAD.repos, messages: [SYSTEM] }), fetchImpl);
     assert.deepEqual(Object.keys(probe).sort(), ['latencyMs', 'ok']);
     assert.equal(probe.ok, true);
     assert.ok(Number.isInteger(probe.latencyMs) && probe.latencyMs >= 0);
@@ -159,11 +168,12 @@ test('只向绑定地址发送并限制重试', async (t) => {
     assert.equal(calls[0].url, 'https://a.test/v1/chat/completions');
     assert.equal(calls[0].options.redirect, 'error');
     assert.equal(calls[0].options.headers.Authorization, 'Bearer typed-key-once');
-    const body = bodyOf(calls[0]);
-    assert.equal(body.model, 'kimi-k2');
-    assert.equal('response_format' in body, false);
-    assert.equal(body.messages.length, 1);
-    assert.equal(typeof body.messages[0].content, 'string');
+    assert.deepEqual(bodyOf(calls[0]), {
+      model: 'kimi-k2',
+      temperature: 0,
+      max_tokens: 16,
+      messages: [{ role: 'user', content: '请只回复 ok。' }],
+    });
     assert.equal(JSON.stringify(probe).includes(SECRET), false);
     assert.equal(JSON.stringify(probe).includes('typed-key-once'), false);
     assert.equal(JSON.stringify(probe).includes('MODEL-REPLY-TEXT'), false);

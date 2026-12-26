@@ -7,6 +7,7 @@ import { bucketCommits, GIT_LOG_ARGS, matchesScope, parseGitLog } from './logic/
 
 const GIT_BIN = ['git'];
 const GIT_TIMEOUT_MS = 15000;
+const GIT_CONCURRENCY = 4;
 // 单个仓库 git log 输出的上限；超过即视为读取失败，不采用已读到的部分
 const GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
@@ -148,12 +149,12 @@ async function resolveRoot(dir, options) {
 }
 
 // 流式读取一个仓库的全部提交，边读边丢掉区间外和作者不匹配的记录；读取或进程失败时抛出，已读到的记录随之作废
-async function readRecords(root, repoId, authors, range, options) {
+async function readRecords(root, authors, range, options) {
   const { stdout, result } = runGit(['-C', root, ...GIT_LOG_ARGS], options);
   const records = [];
   await finishRead(result, async () => {
     for await (const record of parseGitLog(stdout)) {
-      if (matchesScope(record, authors, range)) records.push({ ...record, repoId });
+      if (matchesScope(record, authors, range)) records.push(record);
     }
   });
   return records;
@@ -187,28 +188,41 @@ export async function globalGitEmail() {
  */
 export async function collectCommits(repos, authors, range, options = {}) {
   const { gitBin = GIT_BIN, timeoutMs = GIT_TIMEOUT_MS, maxOutputBytes = GIT_MAX_OUTPUT_BYTES } = options;
-  const statuses = [];
-  const collected = [];
-  const collectedRepos = [];
-  const roots = new Set();
-
-  for (const repo of repos || []) {
-    const runOptions = { gitBin, maxOutputBytes, deadline: Date.now() + timeoutMs };
-    const status = { id: repo.id, name: repo.name, path: repo.path, error: null };
-    try {
-      const { root } = await resolveRoot(repo.path, runOptions);
-      // 同一仓库可能以子目录或不同大小写被选入多次：按真实根路径去重，只保留第一个项目 ID
-      const key = root.toLowerCase();
-      if (roots.has(key)) continue;
-      roots.add(key);
-      collected.push(await readRecords(root, repo.id, authors, range, runOptions));
-      collectedRepos.push(repo);
-      statuses.push(status);
-    } catch (err) {
-      status.error = toPublicError(err);
-      statuses.push(status);
+  const inputs = repos || [];
+  const results = new Array(inputs.length);
+  const logs = new Map();
+  let next = 0;
+  async function readRepos() {
+    while (next < inputs.length) {
+      const index = next++;
+      const { id, name, path: repoPath } = inputs[index];
+      const status = { id, name, path: repoPath, error: null };
+      const runOptions = { gitBin, maxOutputBytes, deadline: Date.now() + timeoutMs };
+      let root;
+      let records = [];
+      try {
+        ({ root } = await resolveRoot(repoPath, runOptions));
+        const key = root.toLowerCase();
+        if (!logs.has(key)) logs.set(key, readRecords(root, authors, range, runOptions));
+        records = await logs.get(key);
+      } catch (err) {
+        status.error = toPublicError(err);
+      }
+      results[index] = { root, status, records };
     }
   }
+  await Promise.all(Array.from({ length: Math.min(inputs.length, GIT_CONCURRENCY) }, readRepos));
 
-  return { repos: statuses, byDate: bucketCommits(collected.flat(), collectedRepos, authors, range) };
+  // 按配置顺序合并，只保留同一真实根路径的第一个项目。
+  const roots = new Set();
+  const unique = results.filter(({ root }) => {
+    if (!root) return true;
+    const key = root.toLowerCase();
+    if (roots.has(key)) return false;
+    roots.add(key);
+    return true;
+  });
+  const statuses = unique.map(({ status }) => status);
+  const records = unique.flatMap(({ status, records }) => records.map((record) => ({ ...record, repoId: status.id })));
+  return { repos: statuses, byDate: bucketCommits(records, statuses, authors, range) };
 }
